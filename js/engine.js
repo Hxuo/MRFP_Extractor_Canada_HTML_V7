@@ -554,6 +554,58 @@ const middlefield={key:'middlefield',label:'Middlefield',style:'middlefield',sig
 
 const fmcConfig_middlefield={issuerPrefix:/^Middlefield\s/i,startAtRatioHeading:true};
 
+// A split-share MRFP prints the Class in its primary MER row, not in the
+// ratio heading. This native-cell schema is deliberately independent of the
+// older Middlefield ETF/Series parsers and is shared by extraction/evidence.
+function middlefieldSplitSharePanel(page,date){
+ if(!page||page.ocrUsed||!Array.isArray(page.items)||!/^20\d\d-\d\d-\d\d$/.test(date||''))return null;
+ const items=page.items.filter(t=>t&&typeof t.str==='string'&&Number.isFinite(t.x)&&Number.isFinite(t.y));
+ const tidy=t=>String(t||'').replace(/\s+/g,' ').trim();
+ const head=items.filter(t=>/^Ratios?\s+and\s+Supplemental\s+Data$/i.test(tidy(t.str)));
+ if(head.length!==1)return null;
+ const heading=head[0];
+ const header=items.filter(t=>t.y<heading.y&&heading.y-t.y<38&&t.x>185&&t.x<570);
+ const [year,month,day]=date.split('-').map(Number);
+ const years=header.filter(t=>new RegExp('\\b'+year+'\\b').test(t.str));
+ if(years.length!==1)return null;
+ const yearItem=years[0];
+ // An interim heading wraps the month above "30, 2026". Validate the full
+ // month/day of the current column rather than assuming the first year token.
+ if(month!==12||day!==31){
+  const monthWord=['January','February','March','April','May','June','July','August','September','October','November','December'][month-1];
+  if(!monthWord||!new RegExp('\\b'+day+'\\s*,?\\s*'+year+'\\b').test(yearItem.str))return null;
+  if(!header.some(t=>new RegExp('^'+monthWord+'$','i').test(tidy(t.str))&&Math.abs(t.x-yearItem.x)<30&&t.y>yearItem.y&&t.y-yearItem.y<20))return null;
+ }
+ const merHeads=items.filter(t=>t.x<220&&t.y<yearItem.y-20&&yearItem.y-t.y<145&&/^Management\s+Expense\s+Ratio\b/i.test(tidy(t.str)));
+ const ptrHeads=items.filter(t=>t.x<220&&t.y<yearItem.y-20&&yearItem.y-t.y<185&&/^Portfolio\s+Turnover\s+(?:Rate|Ratio)\b/i.test(tidy(t.str)));
+ if(merHeads.length!==1||ptrHeads.length!==1)return null;
+ const merHead=merHeads[0],ptrHead=ptrHeads[0];
+ if(!(merHead.y>ptrHead.y+15))return null;
+ // The primary MER heading may be split over two physical rows. Bind the
+ // complete published Class name, rather than infer it from narrative text.
+ const owner=items.filter(t=>t.x<270&&t.y<=merHead.y+1&&merHead.y-t.y<24&&t.y>ptrHead.y+25)
+  .filter(t=>!/^(?:\(\d+\)|\d+)$/i.test(tidy(t.str)))
+  .sort((a,b)=>b.y-a.y||a.x-b.x).map(t=>tidy(t.str)).join(' ');
+ const ownerMatch=/\b(Class\s+[A-Z][A-Z0-9-]{0,10}\s+Shares?)\b/i.exec(owner);
+ if(!ownerMatch)return null;
+ const cls=tidy(ownerMatch[1]);
+ function cellBelow(label,maxDrop){
+  const candidates=items.filter(t=>/^\d+(?:\.\d+)?%$/.test(tidy(t.str))&&t.x>185&&t.y<=label.y+1&&label.y-t.y<=maxDrop);
+  const current=candidates.filter(t=>Math.abs(t.x-yearItem.x)<24);
+  // A reported metric must have exactly one physical cell in the current
+  // date column, not a duplicated value from the history/other ratio row.
+  if(current.length!==1)return null;
+  const target=current[0];
+  // Header-bound native cells also support first-period tables that lack
+  // any historical comparison columns.
+  return {value:Number(tidy(target.str).slice(0,-1)),item:target};
+ }
+ const MER=cellBelow(merHead,16),PTR=cellBelow(ptrHead,4);
+ if(!MER||!PTR)return null;
+ return {cls,MER,PTR,page:page.page};
+}
+
+
 
 const manulife={key:'manulife',label:'Manulife Investment Management',style:'manulife',signatures:[/Manulife Investment Management Limited/i,/manulifeim\.ca/i,/\bManulife\b/i],title:/^\s*(Manulife\s+[^\n]{3,120}(?:Fund|Class|Portfolio))\s*$/im};
 
@@ -828,7 +880,7 @@ function identifyFundEarly_ci(pages,profile,head){
  for(const pg of pages.slice(0,2)){
   const lines=String(pg.text||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   const first=lines[0]||'';
-  if(first.length>=15&&first.length<150&&/(?:\bFund|\bClass|\bPool)$/i.test(first)
+  if(first.length>=15&&first.length<150&&/(?:\bFund|\bClass|\bPool|\bTrust|\bCorp\.?|\bCorporation)$/i.test(first)
      &&/Management Report of Fund Performance/i.test(lines.slice(1,4).join(' ')))return first;
  }
  return undefined;
@@ -1112,6 +1164,16 @@ const profile_mawer={
 };
 const fmcConfig_mawer={allowRowFallback:false};
 
+
+const profile_best={
+ key:'best',label:'B.E.S.T. Investment Counsel Limited',style:'best',
+ signatures:[
+  /\binfo@bestfunds\.ca\b/i,
+  /^\s*B\.E\.S\.T\.\s+[^\r\n]{8,160}\bFund\s+Inc\.?\s*\n\s*Management\s+Report\s+of\s+Fund\s+Performance/im
+ ],
+ title:null
+};
+const fmcConfig_best={allowRowFallback:false,titleScanPages:3};
 
 
 // A combined published series heading represents one Financial Highlights
@@ -1458,7 +1520,45 @@ function middlefieldFallback(pages,fund,date){
 // First Trust U.S. technology MRFP has two ticker-specific blocks on the
 // same page. The first financial column is the current reported year.
 
-function extract_middlefield(pages,p,fund,date){const parsed=middlefieldTable(pages);const extra=middlefieldFallback(pages,fund,date);const found=new Set(parsed.map(x=>x.cls.toLowerCase()));for(const row of extra)if(!found.has(row.cls.toLowerCase()))parsed.push(row);return parsed;}
+function extract_middlefield(pages,p,fund,date){
+ const parsed=middlefieldTable(pages);const extra=middlefieldFallback(pages,fund,date);
+ const found=new Set(parsed.map(x=>x.cls.toLowerCase()));
+ for(const row of extra)if(!found.has(row.cls.toLowerCase()))parsed.push(row);
+ // Split-share reports have standalone ratio headings, unlike the ETF and
+ // Series reports above. Only accept native, date-aligned financial panels.
+ if(fund&&fund!=='Unknown Fund'&&date){
+  const candidates=pages.map(page=>middlefieldSplitSharePanel(page,date)).filter(Boolean);
+  const counts=new Map();for(const panel of candidates){const id=panel.cls.toLowerCase();counts.set(id,(counts.get(id)||0)+1);}
+  for(const panel of candidates){
+   const id=panel.cls.toLowerCase();
+   // Duplicated same-Class ratio panels are ambiguous, even when their
+   // displayed values happen to match. Do not silently accept the first.
+   if(counts.get(id)!==1||found.has(id))continue;
+   found.add(id);
+   const evidence={};for(const key of ['MER','PTR'])evidence[key]={page:panel.page,source:key+' (Middlefield split-share ratio table)',method:'native-js'};
+   parsed.push({cls:panel.cls,values:{MER:panel.MER.value,TER:null,PTR:panel.PTR.value},evidence,quality:2});
+  }
+ }
+ return parsed;
+}
+// Official split-share fund names can omit the Middlefield brand entirely.
+// Read the current report's cover, and separately corroborate the manager in
+// its MRFP/financial statements; never use an individual fund-name allowlist.
+function identifyFundEarly_middlefield(pages,p,head){
+ if(p.key!=='middlefield')return undefined;
+ const cover=String(pages[0]?.text||'').split(/\r?\n/).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+ const current=cover.findIndex(t=>/^SPLIT\s+CORP\.?$/i.test(t));
+ if(current<1||current>12)return undefined;
+ const prefix=cover[current-1];
+ if(!/^[A-Za-z][A-Za-z0-9 &.'-]{3,90}$/.test(prefix)||/\b(?:REPORT|ANNUAL|MIDDLEFIELD)\b/i.test(prefix))return undefined;
+ const pagesText=pages.slice(4,22).map(pg=>String(pg.text||'')).join('\n');
+ if(!/Middlefield Limited\s*\(the [“"']?Manager/i.test(pagesText)&&
+    !/Middlefield Limited[^\n]{0,120}(?:manager|advisor)/i.test(pagesText))return undefined;
+ const proposed=(prefix+' '+cover[current]).replace(/\s+/g,' ').trim();
+ if(!pages.slice(5,12).some(pg=>String(pg.text||'').replace(/\s+/g,' ').toLowerCase().includes(proposed.toLowerCase())))return undefined;
+ return proposed.toLowerCase().replace(/\b[a-z]/g,letter=>letter.toUpperCase()).replace(/\bCorp\.?$/i,'Corp.');
+}
+
 // Adapter-owned fund title strategy (original v6 rule, unchanged).
 function identifyFundLate_middlefield(pages,p,head){
 if(p.key==='middlefield'){
@@ -3140,25 +3240,26 @@ function parseCI(pages){
  // CI prints the footnotes beside a series name, but PDF.js sometimes
  // orders those fragments as TWO lines (footnotes BEFORE the series).
  // Accept either order without relying on the sample's series count.
- // Keep the original CI Series parser; add a second heading style for the
- // Corporate Class Shares format. Neither path accepts arbitrary prose.
- const seriesHeading=/^\s*(Series\s+[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*\s+Shares)(?:\s*\(\d+\))*\s*$/i;
+ // Accept only complete published Series/Class headings, including the
+ // previously supported Corporate Class Shares and listed Class formats.
+ const seriesHeading=/^\s*(Series\s+[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*\s+Shares|Class\s+[A-Z][A-Z0-9]*|Private\s+Placement\s+Class)(?:\s*\(\d+\))*\s*$/i;
  const dateRow=/^\s*(Mar(?:ch)?\.?\s+31|Sept?(?:ember)?\.?\s+30|Jun(?:e)?\.?\s+30|Dec(?:ember)?\.?\s+31),?\s+(20\d{2})(?:\s+|$)(.*)$/i;
  for(const pg of pages){
   const pos=String(pg.text||'').search(/Ratios\s+and\s+Supplemental\s+Data/i);
   if(pos<0)continue; // Never harvest figures from non-financial tables.
-  // CI publishes either its established eight-column ratio layout or a
-  // nine-column layout with an additional *adjusted* MER (excluding
-  // performance fees / applicable taxes). Determine layout from the PDF's
-  // actual labelled header, never by fund title, filename or year.
+  // Read the labelled schema: eight base numeric columns, optionally an
+  // adjusted MER, optionally a trailing Closing Market Price column.
+  // Never derive optional columns from a fund title, filename or year.
   const header=pg.text.slice(pos,pos+1500).split(/\r?\n/).slice(0,13).join(' ');
   const baseHeader=[/\bManagement\b/i,/\bratio before\b/i,/\bHarmonized\b/i,/\bratio after\b/i,/\bTrading\b/i,/\bPortfolio\b/i].every(rx=>rx.test(header));
   const adjustedHeader=[/\bexcluding\b/i,/\bperformance\b/i,/\bfees and\b/i,/\bapplicable\b/i,/\btaxes,?\s+after\b/i].every(rx=>rx.test(header));
-  // Preserve the legacy eight-column parser even when a historic PDF.js
-  // extraction doesn't expose every word of the old heading. Only the newly
-  // introduced nine-column branch requires explicit header corroboration.
-  if(adjustedHeader&&!baseHeader)continue;
-  const expectedColumns=adjustedHeader?9:8;
+  // Closing Market Price is a distinct column AFTER PTR, not a ratio.
+  // Preserve legacy base-layout fallback; both optional columns require
+  // complete physical header corroboration.
+  const closingHeader=/\bClosing\b/i.test(header)&&/\bmarket\b/i.test(header)&&/\bprice\b/i.test(header);
+  if((adjustedHeader||closingHeader)&&!baseHeader)continue;
+  const expectedColumns=8+(adjustedHeader?1:0)+(closingHeader?1:0);
+  const ptrIndex=7+(adjustedHeader?1:0);
   const lines=pg.text.slice(pos).split(/\r?\n/);let series=null;
   for(let i=0;i<lines.length;i++){
    const heading=seriesHeading.exec(lines[i]);
@@ -3176,8 +3277,8 @@ function parseCI(pages){
    if(mm!==month||dd!==day)continue;
    // For 8 columns: assets, units, MER before tax, tax, MER after tax,
    // effective HST, trading TER, PTR. 9-column reports add an adjusted MER
-   // immediately before trading TER. That adjustment is NOT the reported MER.
-   // Strict Total TER is left null; the trading ratio is not Total TER.
+   // immediately before trading TER. Closing Market Price, when present,
+   // follows PTR. Neither value replaces standard MER/PTR; Total TER is null.
    // Some PDFs wrap the numeric cells onto the next physical text line.
    let data=row[3];let tokens=[];
    for(let j=0;j<3;j++){
@@ -3188,7 +3289,7 @@ function parseCI(pages){
     data+=' '+cont;
    }
    if(tokens.length!==expectedColumns)continue; // No guesses from partial/shifted columns.
-   out.set(series,{cls:series,values:{MER:toNumber(tokens[4]),TER:null,PTR:toNumber(tokens[expectedColumns-1])},quality:3,evidence:{}});
+   out.set(series,{cls:series,values:{MER:toNumber(tokens[4]),TER:null,PTR:toNumber(tokens[ptrIndex])},quality:3,evidence:{}});
   }
  }
  return [...out.values()];
@@ -3200,12 +3301,15 @@ function parseCI(pages){
 function extract_ci(pages,p,fund,date){return parseCI(pages);}
 // Non-mutating series completeness audit for this issuer.
 function auditRatioHeadings_ci(source,potential){
- let text=source;const ix=text.search(/Ratios?\s+and\s+Supplemental\s+Data/i);
+ const text=String(source||''),ix=text.search(/Ratios?\s+and\s+Supplemental\s+Data/i);
  if(ix<0)return;
-   for(const line of text.slice(ix).split(/\r?\n/)){
-    const m=/^\s*(Series\s+[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*\s+Shares)(?:\s*\(\d+\))*\s*$/i.exec(line);
-    if(m)potential.add(m[1]);
-   }
+ const lines=text.slice(ix).split(/\r?\n/);
+ for(let i=0;i<lines.length;i++){
+  const m=/^\s*(Series\s+[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*\s+Shares|Class\s+[A-Z][A-Z0-9]*|Private\s+Placement\s+Class)(?:\s*\(\d+\))*\s*$/i.exec(lines[i]);
+  if(!m)continue;
+  if(!/\bCommencement\s+of\s+operations\b/i.test(lines.slice(i+1,i+4).join(' ')))continue;
+  potential.add(m[1].replace(/\s+/g,' ').trim());
+ }
 }
 
 
@@ -5563,13 +5667,100 @@ function auditRatioHeadings_mawer(text,potential){
 }
 
 
+function bestClean(raw){return String(raw||'').normalize('NFKC').replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim();}
+function bestTitle(raw){
+ const s=bestClean(raw);
+ return /^[A-Z][A-Za-z0-9&.,'’()\-\s]{8,160}\b(?:Fund|Pool|Portfolio)(?:\s+(?:Inc|Ltd)\.?)?$/i.test(s)&&!/(?:\bmanagement\s+report\b|\bfund\s+performance\b)/i.test(s)?s:null;
+}
+function identifyFundEarly_best(pages){
+ const cover=String(pages?.[0]?.text||'').split(/\r?\n/).map(bestTitle).filter(Boolean);
+ const report=String(pages?.[1]?.text||'').split(/\r?\n/).map(bestTitle).filter(Boolean);
+ const same=cover.filter(a=>report.some(b=>b.toLowerCase()===a.toLowerCase()));
+ return new Set(same.map(s=>s.toLowerCase())).size===1?same[0]:'Unknown Fund';
+}
+function bestReportDate(pages){
+ const cover=String(pages?.[1]?.text||'');
+ const m=/\bFor\s+the\s+(?:six-month\s+period|year)\s+ended\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),?\s+(20\d{2})\b/i.exec(cover);
+ if(!m)return null;
+ const months={january:1,february:2,march:3,april:4,may:5,june:6,july:7,august:8,september:9,october:10,november:11,december:12};
+ const mo=months[m[1].toLowerCase()],day=Number(m[2]),y=Number(m[3]);
+ if(day<1||day>new Date(Date.UTC(y,mo,0)).getUTCDate())return null;
+ return `${m[3]}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+}
+function selectReportDate_best(pages){return bestReportDate(pages);}
+function bestPrintedClass(raw){
+ const s=bestClean(raw),m=/^(Class\s+[A-Z][A-Z0-9-]{0,11}\s+Shares?)\s*,\s*(Series\s+[A-Z][A-Z0-9-]{0,11})$/i.exec(s);
+ if(!m||!mrfpV7SeriesLabel(m[1])||!mrfpV7SeriesLabel(m[2]))return null;
+ return `${mrfpV7SeriesLabel(m[1])}, ${mrfpV7SeriesLabel(m[2])}`;
+}
+function classHeading_best(line){return bestPrintedClass(line);}
+function bestNativePanels(page,date){
+ if(!page||page.ocrUsed||!Array.isArray(page.items)||!/^20\d\d-\d\d-\d\d$/.test(date||''))return [];
+ const own=page.items.filter(it=>it.str&&Number.isFinite(it.x)&&Number.isFinite(it.y));
+ const norm=it=>bestClean(it.str),year=Number(date.slice(0,4));
+ const headings=own.filter(it=>/^Ratios\s+and\s+Supplemental\s+Data$/i.test(norm(it)));
+ if(headings.length!==1)return [];
+ const ratioHeader=headings[0];
+ const reportDate=bestClean((page.text||'').split(/\n/).slice(0,5).join(' '));
+ const months=['January','February','March','April','May','June','July','August','September','October','November','December'];
+ const printed=`${months[Number(date.slice(5,7))-1]} ${Number(date.slice(8,10))}, ${year}`;
+ if(!reportDate.toLowerCase().includes(printed.toLowerCase()))return [];
+ const candidate=[];
+ for(const it of own){
+  if(it.y>=ratioHeader.y-3||!/^Class\s+[A-Z][A-Z0-9-]*\s+Shares?\s*,\s*Series\s+[A-Z][A-Z0-9-]*$/i.test(norm(it)))continue;
+  // Some source glyphs are split: e.g. 'Series I' + adjacent 'I' = 'Series II'.
+  const pieces=own.filter(t=>Math.abs(t.y-it.y)<1.25&&t.x>=it.x+it.w-.5&&t.x<=it.x+it.w+4)
+   .sort((a,b)=>a.x-b.x);
+  let raw=it.str,lastX=it.x+it.w;
+  for(const next of pieces){if(next.x-lastX>4)break;if(/^[A-Z0-9-]{1,5}$/.test(norm(next))){raw+=next.str;lastX=next.x+next.w;}else break;}
+  const cls=bestPrintedClass(raw);if(!cls)continue;
+  const yrs=own.filter(t=>/^20\d{2}$/.test(norm(t))&&Math.abs(t.y-it.y)<1.25&&t.x>it.x+it.w+25)
+   .sort((a,b)=>a.x-b.x);
+  if(yrs.length<2||Number(yrs[0].str)!==year||yrs.some((t,i)=>i&&Number(t.str)>=Number(yrs[i-1].str)))continue;
+  if(it.y>ratioHeader.y-10||yrs[0].x<it.x+it.w+35)continue;
+  candidate.push({cls,heading:it,years:yrs});
+ }
+ candidate.sort((a,b)=>b.heading.y-a.heading.y);
+ const panels=[];
+ for(let i=0;i<candidate.length;i++){
+  const h=candidate[i],floor=candidate[i+1]?.heading.y??0,ceiling=h.heading.y;
+  const labels=own.filter(t=>t.y<ceiling-4&&t.y>floor+4&&t.x<h.years[0].x-20);
+  const metric=(metric)=>{
+   const re=metric==='MER'?/^Management\s+expense\s+ratio\s*(?:\(\d+\))?$/i:/^Portfolio\s+turnover(?:\s+rate)?\s*(?:\(\d+\))?$/i;
+   const labs=labels.filter(t=>re.test(norm(t))&&!(metric==='MER'&&labels.some(next=>next.y<t.y-3&&t.y-next.y<15&&Math.abs(next.x-t.x)<4&&/^before\b/i.test(norm(next)))));if(labs.length!==1)return null;
+   const lab=labs[0],start=h.years[0].x,bound=(start+h.years[1].x)/2;
+   const values=own.filter(t=>Math.abs(t.y-lab.y)<1.5&&t.x>=start-19&&t.x<bound&&/^\d+(?:\.\d+)?%$/.test(norm(t)));
+   return values.length===1?{value:Number(values[0].str.replace('%','')),cell:values[0],label:lab}:null;
+  };
+  const mer=metric('MER'),ptr=metric('PTR');
+  if(mer&&ptr)panels.push({cls:h.cls,mer,ptr,page:page.page,years:h.years});
+ }
+ // Two independent printed panels cannot be collapsed or silently duplicated.
+ if(new Set(panels.map(p=>p.cls.toLowerCase())).size!==panels.length)return [];
+ return panels;
+}
+function extract_best(pages,profile,fund,date){
+ if(!fund||fund==='Unknown Fund'||!bestTitle(fund)||date!==bestReportDate(pages))return [];
+ const found=[],names=new Set();
+ for(const page of pages){
+  for(const p of bestNativePanels(page,date)){
+   if(names.has(p.cls.toLowerCase()))return [];
+   names.add(p.cls.toLowerCase());
+   found.push({cls:p.cls,quality:3,values:{MER:p.mer.value,TER:null,PTR:p.ptr.value},
+    evidence:{MER:{page:page.page,source:'Published current-period MER ratio cell',method:'native-js'},
+              PTR:{page:page.page,source:'Published current-period portfolio turnover cell',method:'native-js'}}});
+  }
+ }
+ return found;
+}
+
 
 const FMC_ADAPTERS=[
 {key:"nbi",profile:nbi,extract:extract_nbi,config:fmcConfig_nbi,identifyFundEarly:identifyFundEarly_nbi,identifyFundLate:null,identifyFundFallback:identifyFundFallback_nbi,selectReportDate:null,auditRatioHeadings:null},
 {key:"desjardins",profile:desjardins,extract:extract_desjardins,config:fmcConfig_desjardins,identifyFundEarly:null,identifyFundLate:null,identifyFundFallback:null,selectReportDate:null,auditRatioHeadings:null},
 {key:"sun_life",profile:sunLife,extract:extract_sun_life,config:fmcConfig_sun_life,identifyFundEarly:null,identifyFundLate:null,identifyFundFallback:null,selectReportDate:null,auditRatioHeadings:null},
 {key:"franklin",profile:franklin,extract:extract_franklin,config:fmcConfig_franklin,identifyFundEarly:null,identifyFundLate:null,identifyFundFallback:null,selectReportDate:null,auditRatioHeadings:null},
-{key:"middlefield",profile:middlefield,extract:extract_middlefield,config:fmcConfig_middlefield,identifyFundEarly:null,identifyFundLate:identifyFundLate_middlefield,identifyFundFallback:null,selectReportDate:selectReportDate_middlefield,auditRatioHeadings:null},
+{key:"middlefield",profile:middlefield,extract:extract_middlefield,config:fmcConfig_middlefield,identifyFundEarly:identifyFundEarly_middlefield,identifyFundLate:identifyFundLate_middlefield,identifyFundFallback:null,selectReportDate:selectReportDate_middlefield,auditRatioHeadings:null},
 {key:"manulife",profile:manulife,extract:extract_manulife,config:fmcConfig_manulife,identifyFundEarly:null,identifyFundLate:null,identifyFundFallback:null,selectReportDate:null,auditRatioHeadings:null},
 {key:"dynamic",profile:dynamic,extract:extract_dynamic,config:fmcConfig_dynamic,identifyFundEarly:null,identifyFundLate:null,identifyFundFallback:null,selectReportDate:null,auditRatioHeadings:auditRatioHeadings_dynamic},
 {key:"purpose",profile:purpose,extract:extract_purpose,config:fmcConfig_purpose,identifyFundEarly:null,identifyFundLate:identifyFundLate_purpose,identifyFundFallback:null,selectReportDate:null,auditRatioHeadings:null},
@@ -5614,10 +5805,11 @@ const FMC_ADAPTERS=[
 {key:"edgepoint",profile:profile_edgepoint,extract:extract_edgepoint,config:fmcConfig_edgepoint,identifyFundEarly:identifyFundEarly_edgepoint,identifyFundLate:null,identifyFundFallback:null,selectReportDate:selectReportDate_edgepoint,auditRatioHeadings:auditRatioHeadings_edgepoint},
 {key:"brompton",profile:profile_brompton,extract:extract_brompton,config:fmcConfig_brompton,identifyFundEarly:identifyFundEarly_brompton,identifyFundLate:null,identifyFundFallback:null,selectReportDate:selectReportDate_brompton,auditRatioHeadings:auditRatioHeadings_brompton},
 {key:"ia_clarington",profile:profile_ia_clarington,extract:extract_ia_clarington,config:fmcConfig_ia_clarington,identifyFundEarly:identifyFundEarly_ia_clarington,identifyFundLate:null,identifyFundFallback:null,selectReportDate:selectReportDate_ia_clarington,auditRatioHeadings:auditRatioHeadings_ia_clarington},
-{key:"mawer",profile:profile_mawer,extract:extract_mawer,config:fmcConfig_mawer,identifyFundEarly:identifyFundEarly_mawer,identifyFundLate:null,identifyFundFallback:null,selectReportDate:selectReportDate_mawer,auditRatioHeadings:auditRatioHeadings_mawer}
+{key:"mawer",profile:profile_mawer,extract:extract_mawer,config:fmcConfig_mawer,identifyFundEarly:identifyFundEarly_mawer,identifyFundLate:null,identifyFundFallback:null,selectReportDate:selectReportDate_mawer,auditRatioHeadings:auditRatioHeadings_mawer},
+{key:"best",profile:profile_best,extract:extract_best,config:fmcConfig_best,identifyFundEarly:identifyFundEarly_best,identifyFundLate:null,identifyFundFallback:null,selectReportDate:selectReportDate_best,auditRatioHeadings:null}
 ];
 const FMC_ADAPTERS_BY_KEY=Object.fromEntries(FMC_ADAPTERS.map(x=>[x.key,x]));
-const FMC_CLASS_HEADING_BY_STYLE=Object.fromEntries([[nbi.style,classHeading_nbi],[desjardins.style,classHeading_desjardins],[sunLife.style,classHeading_sun_life],[franklin.style,classHeading_franklin],[middlefield.style,classHeading_middlefield],[manulife.style,classHeading_manulife],[dynamic.style,classHeading_dynamic],[purpose.style,classHeading_purpose],[rbc.style,classHeading_rbc],[profile_guardian.style,classHeading_guardian],[profile_beutel_goodman.style,classHeading_beutel_goodman]]);
+const FMC_CLASS_HEADING_BY_STYLE=Object.fromEntries([[nbi.style,classHeading_nbi],[desjardins.style,classHeading_desjardins],[sunLife.style,classHeading_sun_life],[franklin.style,classHeading_franklin],[middlefield.style,classHeading_middlefield],[manulife.style,classHeading_manulife],[dynamic.style,classHeading_dynamic],[purpose.style,classHeading_purpose],[rbc.style,classHeading_rbc],[profile_guardian.style,classHeading_guardian],[profile_beutel_goodman.style,classHeading_beutel_goodman],[profile_best.style,classHeading_best]]);
 const REGISTRY=FMC_ADAPTERS.map(x=>x.profile);
 /* Generated-build input: keep declaration order in dev-tools/fmc-manifest.json. */
 // Many issuers append an explanatory alias to the printed product title,
