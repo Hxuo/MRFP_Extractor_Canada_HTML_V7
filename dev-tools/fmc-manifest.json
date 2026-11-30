@@ -298,5 +298,11 @@
     "profile": "profile_mawer",
     "extract": "extract_mawer",
     "file": "js/fmc/mawer.js"
+  },
+  {
+    "key": "best",
+    "profile": "profile_best",
+    "extract": "extract_best",
+    "file": "js/fmc/best.js"
   }
 ]
