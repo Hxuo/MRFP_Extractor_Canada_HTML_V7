@@ -880,13 +880,91 @@ function franklinCell(page,lines,row,key,value){
 
 function locateCell_franklin(page,lines,row,key,value,context){const selected=franklinCell(page,lines,row,key,value);return selected?{...selected,page:page.page,metric:key,kind:'franklin-verified-series-date-ratio-cell'}:null;}
 
+// The evidence bundle is compiled independently of extraction. Mirror the
+// exact native schema so source boxes are verified without heuristic fallback.
+function middlefieldEvidenceSplitSharePanel(page,date){
+ if(!page||page.ocrUsed||!Array.isArray(page.items)||!/^20\d\d-\d\d-\d\d$/.test(date||''))return null;
+ const items=page.items.filter(t=>t&&typeof t.str==='string'&&Number.isFinite(t.x)&&Number.isFinite(t.y));
+ const tidy=t=>String(t||'').replace(/\s+/g,' ').trim();
+ const head=items.filter(t=>/^Ratios?\s+and\s+Supplemental\s+Data$/i.test(tidy(t.str)));
+ if(head.length!==1)return null;
+ const heading=head[0];
+ const header=items.filter(t=>t.y<heading.y&&heading.y-t.y<38&&t.x>185&&t.x<570);
+ const [year,month,day]=date.split('-').map(Number);
+ const years=header.filter(t=>new RegExp('\\b'+year+'\\b').test(t.str));
+ if(years.length!==1)return null;
+ const yearItem=years[0];
+ // An interim heading wraps the month above "30, 2026". Validate the full
+ // month/day of the current column rather than assuming the first year token.
+ if(month!==12||day!==31){
+  const monthWord=['January','February','March','April','May','June','July','August','September','October','November','December'][month-1];
+  if(!monthWord||!new RegExp('\\b'+day+'\\s*,?\\s*'+year+'\\b').test(yearItem.str))return null;
+  if(!header.some(t=>new RegExp('^'+monthWord+'$','i').test(tidy(t.str))&&Math.abs(t.x-yearItem.x)<30&&t.y>yearItem.y&&t.y-yearItem.y<20))return null;
+ }
+ const merHeads=items.filter(t=>t.x<220&&t.y<yearItem.y-20&&yearItem.y-t.y<145&&/^Management\s+Expense\s+Ratio\b/i.test(tidy(t.str)));
+ const ptrHeads=items.filter(t=>t.x<220&&t.y<yearItem.y-20&&yearItem.y-t.y<185&&/^Portfolio\s+Turnover\s+(?:Rate|Ratio)\b/i.test(tidy(t.str)));
+ if(merHeads.length!==1||ptrHeads.length!==1)return null;
+ const merHead=merHeads[0],ptrHead=ptrHeads[0];
+ if(!(merHead.y>ptrHead.y+15))return null;
+ // The primary MER heading may be split over two physical rows. Bind the
+ // complete published Class name, rather than infer it from narrative text.
+ const owner=items.filter(t=>t.x<270&&t.y<=merHead.y+1&&merHead.y-t.y<24&&t.y>ptrHead.y+25)
+  .filter(t=>!/^(?:\(\d+\)|\d+)$/i.test(tidy(t.str)))
+  .sort((a,b)=>b.y-a.y||a.x-b.x).map(t=>tidy(t.str)).join(' ');
+ const ownerMatch=/\b(Class\s+[A-Z][A-Z0-9-]{0,10}\s+Shares?)\b/i.exec(owner);
+ if(!ownerMatch)return null;
+ const cls=tidy(ownerMatch[1]);
+ function cellBelow(label,maxDrop){
+  const candidates=items.filter(t=>/^\d+(?:\.\d+)?%$/.test(tidy(t.str))&&t.x>185&&t.y<=label.y+1&&label.y-t.y<=maxDrop);
+  const current=candidates.filter(t=>Math.abs(t.x-yearItem.x)<24);
+  // A reported metric must have exactly one physical cell in the current
+  // date column, not a duplicated value from the history/other ratio row.
+  if(current.length!==1)return null;
+  const target=current[0];
+  // Header-bound native cells also support first-period tables that lack
+  // any historical comparison columns.
+  return {value:Number(tidy(target.str).slice(0,-1)),item:target};
+ }
+ const MER=cellBelow(merHead,16),PTR=cellBelow(ptrHead,4);
+ if(!MER||!PTR)return null;
+ return {cls,MER,PTR,page:page.page};
+}
+
 const evidenceLayout_middlefield={gapMerContinuation:true};
 
 // Legacy saved-record stamps are retained exactly for History compatibility.
 const evidencePolicy_middlefield={stamps:{lastGapLocatorVersion:1}};
 
 
-function locateGap_middlefield(page,lines,row,key,value){return gapEtfYearCell(page,lines,row,key,value);}
+// Enforce document identity for split-share rows even when a generic
+// latest-year locator happens to find a matching numeric cell.
+function validateDocumentEvidence_middlefield(pages,row){
+ if(!/\bSplit\s+Corp\.?$/i.test(String(row.fund_name||''))||
+    !/^Class\s+[A-Z][A-Z0-9-]{0,10}\s+Shares?$/i.test(String(row.class_name||'')))return true;
+ if(!gapDocIdentity(pages,row))return false;
+ const m=/^(20\d\d)-(\d\d)-(\d\d)$/.exec(String(row.report_date||''));
+ if(!m)return false;
+ const months=['JANUARY','FEBRUARY','MARCH','APRIL','MAY','JUNE','JULY','AUGUST','SEPTEMBER','OCTOBER','NOVEMBER','DECEMBER'];
+ const month=months[Number(m[2])-1];if(!month)return false;
+ const dateRe=new RegExp('\\bFOR\\s+THE\\s+(?:SIX\\s+MONTHS|YEAR)\\s+ENDED\\s+'+month+'\\s+'+Number(m[3])+',?\\s+'+m[1]+'\\b','i');
+ const report=pages.slice(4,10).map(p=>String(p.text||'')).join('\n');
+ if(!dateRe.test(report))return false;
+ return /Middlefield Limited[\s\S]{0,180}\b(?:Manager|Advisor)\b/i.test(pages.slice(4,22).map(p=>String(p.text||'')).join('\n'));
+}
+
+function locateGap_middlefield(page,lines,row,key,value){
+ if(key!=='MER'&&key!=='PTR')return null;
+ const panel=middlefieldEvidenceSplitSharePanel(page,row.report_date);
+ if(panel){
+  if(panel.cls.toLowerCase()!==String(row.class_name||'').trim().toLowerCase())return null;
+  const metric=panel[key];
+  if(!metric||Math.abs(metric.value-Number(value))>1e-8)return null;
+  const t=metric.item;
+  return {value:metric.value,isMissing:false,raw:t.str,
+   box:{x:t.x-1,y:t.y-1,w:t.w+2,h:t.h+2}};
+ }
+ return gapEtfYearCell(page,lines,row,key,value);
+}
 
 const evidenceLayout_manulife={newBatch:true,flexibleDate:true,shortClassBand:true,dynamicSeriesHeading:true};
 
@@ -2159,13 +2237,13 @@ function gapCiMissingCell(page,lines,row,key,value){
 // this validates the nearest physical "X Shares" heading *before* looking at
 // the metric cell. It never infers source coordinates from extraction indices.
 function ciSharesDatedCell(page,lines,row,key,value){
- if(!/^[A-Z][A-Z0-9]* Shares$/i.test(row.class_name||'')||!fundOnPage(page,row))return null;
+ if(!/^(?:[A-Z][A-Z0-9]* Shares|Class [A-Z][A-Z0-9]*|Private Placement Class)$/i.test(row.class_name||'')||!fundOnPage(page,row))return null;
  const iso=/^(20\d{2})-(\d{2})-(\d{2})$/.exec(row.report_date||'');
  if(!iso)return null;
  const monthNames={3:'Mar',6:'Jun',9:'Sept',12:'Dec'};
  const mon=monthNames[Number(iso[2])];if(!mon)return null;
  const dateRx=new RegExp('^'+mon+'[a-z]*\\.?\\s+'+Number(iso[3])+'[,\\s]+'+iso[1]+'\\b','i');
- const headingRx=/^[A-Z][A-Z0-9]*\s+Shares(?:\s*\(\d+\))*$/i;
+ const headingRx=/^(?:[A-Z][A-Z0-9]*\s+Shares|Class\s+[A-Z][A-Z0-9]*|Private\s+Placement\s+Class)(?:\s*\(\d+\))*$/i;
  const targetName=clean(row.class_name);
  const located=[];
  for(const line of lines){
@@ -2200,7 +2278,7 @@ function ciNineColumnPage(page){
 }
 function locateCell_ci(page,lines,row,key,value,context){
  if(ciNineColumnPage(page)&&!fundOnPage(page,row))return null;
- const selected=/\bShares$/i.test(row.class_name||'')
+ const selected=/\bShares$|^Class\s+[A-Z][A-Z0-9]*$|^Private Placement Class$/i.test(row.class_name||'')
    ?ciSharesDatedCell(page,lines,row,key,value)
    :datedFmcCell(lines,row,key,value,row.fmc_key);
  return selected?{...selected,box:selected.box,page:page.page,metric:key,kind:row.fmc_key+'-header-validated-dated-cell'}:null;
@@ -2208,7 +2286,7 @@ function locateCell_ci(page,lines,row,key,value,context){
 
 function locateGap_ci(page,lines,row,key,value){
  if(ciNineColumnPage(page)&&!fundOnPage(page,row))return null;
- if(/\bShares$/i.test(row.class_name||''))return ciSharesDatedCell(page,lines,row,key,value);
+ if(/\bShares$|^Class\s+[A-Z][A-Z0-9]*$|^Private Placement Class$/i.test(row.class_name||''))return ciSharesDatedCell(page,lines,row,key,value);
  return gapCiMissingCell(page,lines,row,key,value);
 }
 
@@ -3672,10 +3750,67 @@ function locateCell_mawer(page,lines,row,key,value,context){
  return {value,raw:it.str,x:it.x,box:{x:Math.max(0,it.x-1),y:it.y-1,w:it.w+2,h:it.h+2},page:page.page,metric:key,kind:'mawer-current-year-native-source-cell'};
 }
 
-const FMC_EVIDENCE_HANDLERS={"nbi":locateCell_nbi,"desjardins":locateCell_desjardins,"franklin":locateCell_franklin,"manulife":locateCell_manulife,"dynamic":locateCell_dynamic,"purpose":locateCell_purpose,"blackrock":locateCell_blackrock,"rbc":locateCell_rbc,"bmo":locateCell_bmo,"bmg":locateCell_bmg,"td":locateCell_td,"lysander":locateCell_lysander,"nei":locateCell_nei,"mackenzie":locateCell_mackenzie,"ig_mackenzie":locateCell_ig_mackenzie,"fidelity":locateCell_fidelity,"pender":locateCell_pender,"brandes":locateCell_brandes,"agf":locateCell_agf,"vanguard":locateCell_vanguard,"cibc":locateCell_cibc,"hamilton":locateCell_hamilton,"newgen":locateCell_newgen,"rpia":locateCell_rpia,"leith_wheeler":locateCell_leith_wheeler,"ci":locateCell_ci,"scotia":locateCell_scotia,"capital_group":locateCell_capital_group,"arrow_capital":locateCell_arrow_capital,"guardian":locateCell_guardian,"beutel_goodman":locateCell_beutel_goodman,"canada_life":locateCell_canada_life,"ccl":locateCell_ccl,"sei":locateCell_sei,"three_iq":locateCell_three_iq,"invesco":locateCell_invesco,"accelerate":locateCell_accelerate,"barrantagh":locateCell_barrantagh,"capstone":locateCell_capstone,"rgp":locateCell_rgp,"edgepoint":locateCell_edgepoint,"brompton":locateCell_brompton,"ia_clarington":locateCell_ia_clarington,"mawer":locateCell_mawer};
+const evidencePolicy_best={stamps:{bestNativeRatioVersion:1}};
+function bestEvClean(s){return String(s||'').normalize('NFKC').replace(/\s+/g,' ').trim();}
+function validateDocumentEvidence_best(pages,row){
+ const title=bestEvClean(row.fund_name),top=pages?.[0],report=pages?.[1];
+ if(!top||!report||!title||!/\b(?:Fund|Pool|Portfolio)(?:\s+(?:Inc|Ltd)\.?)?$/i.test(title))return false;
+ if(![top,report].every(p=>(p.items||[]).some(i=>bestEvClean(i.str).toLowerCase()===title.toLowerCase())))return false;
+ if(!/\binfo@bestfunds\.ca\b/i.test(report.text||''))return false;
+ const date=String(row.report_date||''),m=/\bFor\s+the\s+(?:six-month\s+period|year)\s+ended\s+([A-Za-z]+)\s+(\d{1,2}),?\s+(20\d{2})/i.exec(report.text||'');
+ if(!m)return false;
+ const mons={january:'01',february:'02',march:'03',april:'04',may:'05',june:'06',july:'07',august:'08',september:'09',october:'10',november:'11',december:'12'};
+ return date===`${m[3]}-${mons[m[1].toLowerCase()]}-${m[2].padStart(2,'0')}`;
+}
+function bestEvClass(raw){
+ const m=/^(Class\s+[A-Z][A-Z0-9-]{0,11}\s+Shares?)\s*,\s*(Series\s+[A-Z][A-Z0-9-]{0,11})$/i.exec(bestEvClean(raw));
+ if(!m)return null;
+ const a=mrfpV7SeriesLabel(m[1]),b=mrfpV7SeriesLabel(m[2]);
+ return a&&b?`${a}, ${b}`:null;
+}
+function locateCell_best(page,lines,row,key,value,context){
+ if(!page||page.ocrUsed||!Array.isArray(page.items)||!['MER','PTR'].includes(key)||!Number.isFinite(value))return null;
+ const own=page.items,year=Number(String(row.report_date||'').slice(0,4));
+ const norm=t=>bestEvClean(t.str),ratios=own.filter(it=>/^Ratios\s+and\s+Supplemental\s+Data$/i.test(norm(it)));
+ if(ratios.length!==1)return null;
+ // The actual report heading on the evidence page must match the date, not
+ // just a similar date in a holdings table or a historical comparison.
+ const months=['January','February','March','April','May','June','July','August','September','October','November','December'];
+ const iso=String(row.report_date||''),print=`${months[Number(iso.slice(5,7))-1]} ${Number(iso.slice(8,10))}, ${year}`;
+ if(!bestEvClean((page.text||'').split('\n').slice(0,5).join(' ')).toLowerCase().includes(print.toLowerCase()))return null;
+ const heads=[];
+ for(const h of own){
+  if(h.y>=ratios[0].y-3||!/^Class\s+[A-Z][A-Z0-9-]*\s+Shares?\s*,\s*Series\s+[A-Z][A-Z0-9-]*$/i.test(norm(h)))continue;
+  let combined=h.str,end=h.x+h.w;
+  for(const t of own.filter(t=>Math.abs(t.y-h.y)<1.25&&t.x>=h.x+h.w-.5&&t.x<=h.x+h.w+4).sort((a,b)=>a.x-b.x)){
+   if(t.x-end>4||!/^[A-Z0-9-]{1,5}$/.test(norm(t)))break;
+   combined+=t.str;end=t.x+t.w;
+  }
+  const cls=bestEvClass(combined);if(!cls)continue;
+  const yrs=own.filter(t=>/^20\d{2}$/.test(norm(t))&&Math.abs(t.y-h.y)<1.25&&t.x>h.x+h.w+25).sort((a,b)=>a.x-b.x);
+  if(yrs.length<2||Number(yrs[0].str)!==year||yrs.some((t,i)=>i&&Number(t.str)>=Number(yrs[i-1].str)))continue;
+  heads.push({cls,heading:h,yrs});
+ }
+ heads.sort((a,b)=>b.heading.y-a.heading.y);
+ const hits=[];
+ for(let i=0;i<heads.length;i++){
+  const h=heads[i];if(h.cls.toLowerCase()!==String(row.class_name||'').toLowerCase())continue;
+  const lower=heads[i+1]?.heading.y??0,top=h.heading.y,firstX=h.yrs[0].x,bound=(firstX+h.yrs[1].x)/2;
+  const labels=own.filter(t=>t.y<top-4&&t.y>lower+4&&t.x<firstX-20);
+  const re=key==='MER'?/^Management\s+expense\s+ratio\s*(?:\(\d+\))?$/i:/^Portfolio\s+turnover(?:\s+rate)?\s*(?:\(\d+\))?$/i;
+  const exact=labels.filter(it=>re.test(norm(it))&&!(key==='MER'&&labels.some(next=>next.y<it.y-3&&it.y-next.y<15&&Math.abs(next.x-it.x)<4&&/^before\b/i.test(norm(next)))));if(exact.length!==1)continue;
+  const cell=own.filter(t=>Math.abs(t.y-exact[0].y)<1.5&&t.x>=firstX-19&&t.x<bound&&/^\d+(?:\.\d+)?%$/.test(norm(t))&&Math.abs(Number(t.str.replace('%',''))-value)<1e-8);
+  if(cell.length===1)hits.push(cell[0]);
+ }
+ if(hits.length!==1)return null;
+ const it=hits[0];
+ return {value,raw:it.str,x:it.x,box:{x:Math.max(0,it.x-1),y:it.y-1,w:it.w+2,h:it.h+2},page:page.page,metric:key,kind:'best-native-current-year-ratio-cell'};
+}
+
+const FMC_EVIDENCE_HANDLERS={"nbi":locateCell_nbi,"desjardins":locateCell_desjardins,"franklin":locateCell_franklin,"manulife":locateCell_manulife,"dynamic":locateCell_dynamic,"purpose":locateCell_purpose,"blackrock":locateCell_blackrock,"rbc":locateCell_rbc,"bmo":locateCell_bmo,"bmg":locateCell_bmg,"td":locateCell_td,"lysander":locateCell_lysander,"nei":locateCell_nei,"mackenzie":locateCell_mackenzie,"ig_mackenzie":locateCell_ig_mackenzie,"fidelity":locateCell_fidelity,"pender":locateCell_pender,"brandes":locateCell_brandes,"agf":locateCell_agf,"vanguard":locateCell_vanguard,"cibc":locateCell_cibc,"hamilton":locateCell_hamilton,"newgen":locateCell_newgen,"rpia":locateCell_rpia,"leith_wheeler":locateCell_leith_wheeler,"ci":locateCell_ci,"scotia":locateCell_scotia,"capital_group":locateCell_capital_group,"arrow_capital":locateCell_arrow_capital,"guardian":locateCell_guardian,"beutel_goodman":locateCell_beutel_goodman,"canada_life":locateCell_canada_life,"ccl":locateCell_ccl,"sei":locateCell_sei,"three_iq":locateCell_three_iq,"invesco":locateCell_invesco,"accelerate":locateCell_accelerate,"barrantagh":locateCell_barrantagh,"capstone":locateCell_capstone,"rgp":locateCell_rgp,"edgepoint":locateCell_edgepoint,"brompton":locateCell_brompton,"ia_clarington":locateCell_ia_clarington,"mawer":locateCell_mawer,"best":locateCell_best};
 const FMC_GAP_HANDLERS={"sun_life":locateGap_sun_life,"middlefield":locateGap_middlefield,"rbc":locateGap_rbc,"first_trust":locateGap_first_trust,"harvest":locateGap_harvest,"ninepoint":locateGap_ninepoint,"global_x":locateGap_global_x,"ci":locateGap_ci};
-const FMC_EVIDENCE_POLICIES={"nbi":evidencePolicy_nbi,"desjardins":evidencePolicy_desjardins,"sun_life":evidencePolicy_sun_life,"franklin":evidencePolicy_franklin,"middlefield":evidencePolicy_middlefield,"manulife":evidencePolicy_manulife,"dynamic":evidencePolicy_dynamic,"purpose":evidencePolicy_purpose,"blackrock":evidencePolicy_blackrock,"rbc":evidencePolicy_rbc,"bmo":evidencePolicy_bmo,"bmg":evidencePolicy_bmg,"first_trust":evidencePolicy_first_trust,"td":evidencePolicy_td,"lysander":evidencePolicy_lysander,"nei":evidencePolicy_nei,"mackenzie":evidencePolicy_mackenzie,"ig_mackenzie":evidencePolicy_ig_mackenzie,"fidelity":evidencePolicy_fidelity,"pender":evidencePolicy_pender,"brandes":evidencePolicy_brandes,"agf":evidencePolicy_agf,"harvest":evidencePolicy_harvest,"vanguard":evidencePolicy_vanguard,"ninepoint":evidencePolicy_ninepoint,"global_x":evidencePolicy_global_x,"cibc":evidencePolicy_cibc,"hamilton":evidencePolicy_hamilton,"newgen":evidencePolicy_newgen,"leith_wheeler":evidencePolicy_leith_wheeler,"ci":evidencePolicy_ci,"scotia":evidencePolicy_scotia,"capital_group":evidencePolicy_capital_group,"arrow_capital":evidencePolicy_arrow_capital,"guardian":evidencePolicy_guardian,"beutel_goodman":evidencePolicy_beutel_goodman,"canada_life":evidencePolicy_canada_life,"ccl":evidencePolicy_ccl,"sei":evidencePolicy_sei,"three_iq":evidencePolicy_three_iq,"invesco":evidencePolicy_invesco,"accelerate":evidencePolicy_accelerate,"barrantagh":evidencePolicy_barrantagh,"capstone":evidencePolicy_capstone,"rgp":evidencePolicy_rgp,"edgepoint":evidencePolicy_edgepoint,"brompton":evidencePolicy_brompton,"ia_clarington":evidencePolicy_ia_clarington,"mawer":evidencePolicy_mawer};
-const FMC_DOCUMENT_IDENTITIES={"bmg":validateDocumentEvidence_bmg,"brandes":validateDocumentEvidence_brandes,"capital_group":validateDocumentEvidence_capital_group,"arrow_capital":validateDocumentEvidence_arrow_capital,"guardian":validateDocumentEvidence_guardian,"beutel_goodman":validateDocumentEvidence_beutel_goodman,"ccl":validateDocumentEvidence_ccl,"sei":validateDocumentEvidence_sei,"three_iq":validateDocumentEvidence_three_iq,"accelerate":validateDocumentEvidence_accelerate,"barrantagh":validateDocumentEvidence_barrantagh,"capstone":validateDocumentEvidence_capstone,"rgp":validateDocumentEvidence_rgp,"edgepoint":validateDocumentEvidence_edgepoint,"brompton":validateDocumentEvidence_brompton,"ia_clarington":validateDocumentEvidence_ia_clarington,"mawer":validateDocumentEvidence_mawer};
+const FMC_EVIDENCE_POLICIES={"nbi":evidencePolicy_nbi,"desjardins":evidencePolicy_desjardins,"sun_life":evidencePolicy_sun_life,"franklin":evidencePolicy_franklin,"middlefield":evidencePolicy_middlefield,"manulife":evidencePolicy_manulife,"dynamic":evidencePolicy_dynamic,"purpose":evidencePolicy_purpose,"blackrock":evidencePolicy_blackrock,"rbc":evidencePolicy_rbc,"bmo":evidencePolicy_bmo,"bmg":evidencePolicy_bmg,"first_trust":evidencePolicy_first_trust,"td":evidencePolicy_td,"lysander":evidencePolicy_lysander,"nei":evidencePolicy_nei,"mackenzie":evidencePolicy_mackenzie,"ig_mackenzie":evidencePolicy_ig_mackenzie,"fidelity":evidencePolicy_fidelity,"pender":evidencePolicy_pender,"brandes":evidencePolicy_brandes,"agf":evidencePolicy_agf,"harvest":evidencePolicy_harvest,"vanguard":evidencePolicy_vanguard,"ninepoint":evidencePolicy_ninepoint,"global_x":evidencePolicy_global_x,"cibc":evidencePolicy_cibc,"hamilton":evidencePolicy_hamilton,"newgen":evidencePolicy_newgen,"leith_wheeler":evidencePolicy_leith_wheeler,"ci":evidencePolicy_ci,"scotia":evidencePolicy_scotia,"capital_group":evidencePolicy_capital_group,"arrow_capital":evidencePolicy_arrow_capital,"guardian":evidencePolicy_guardian,"beutel_goodman":evidencePolicy_beutel_goodman,"canada_life":evidencePolicy_canada_life,"ccl":evidencePolicy_ccl,"sei":evidencePolicy_sei,"three_iq":evidencePolicy_three_iq,"invesco":evidencePolicy_invesco,"accelerate":evidencePolicy_accelerate,"barrantagh":evidencePolicy_barrantagh,"capstone":evidencePolicy_capstone,"rgp":evidencePolicy_rgp,"edgepoint":evidencePolicy_edgepoint,"brompton":evidencePolicy_brompton,"ia_clarington":evidencePolicy_ia_clarington,"mawer":evidencePolicy_mawer,"best":evidencePolicy_best};
+const FMC_DOCUMENT_IDENTITIES={"middlefield":validateDocumentEvidence_middlefield,"bmg":validateDocumentEvidence_bmg,"brandes":validateDocumentEvidence_brandes,"capital_group":validateDocumentEvidence_capital_group,"arrow_capital":validateDocumentEvidence_arrow_capital,"guardian":validateDocumentEvidence_guardian,"beutel_goodman":validateDocumentEvidence_beutel_goodman,"ccl":validateDocumentEvidence_ccl,"sei":validateDocumentEvidence_sei,"three_iq":validateDocumentEvidence_three_iq,"accelerate":validateDocumentEvidence_accelerate,"barrantagh":validateDocumentEvidence_barrantagh,"capstone":validateDocumentEvidence_capstone,"rgp":validateDocumentEvidence_rgp,"edgepoint":validateDocumentEvidence_edgepoint,"brompton":validateDocumentEvidence_brompton,"ia_clarington":validateDocumentEvidence_ia_clarington,"mawer":validateDocumentEvidence_mawer,"best":validateDocumentEvidence_best};
 const FMC_EVIDENCE_LAYOUTS={"middlefield":evidenceLayout_middlefield,"manulife":evidenceLayout_manulife,"purpose":evidenceLayout_purpose,"first_trust":evidenceLayout_first_trust,"td":evidenceLayout_td,"agf":evidenceLayout_agf,"harvest":evidenceLayout_harvest,"newgen":evidenceLayout_newgen,"leith_wheeler":evidenceLayout_leith_wheeler};
 const FMC_ANNUAL_ETF_VALIDATORS={"vanguard":validateAnnualEtfRow_vanguard,"hamilton":validateAnnualEtfRow_hamilton};
 const FMC_RATIO_HEADER_HANDLERS={"rbc":ratioHeader_rbc,"ci":ratioHeader_ci};
