@@ -14,7 +14,7 @@ const profile_cibc={
   /\bCIBC Asset Management Inc\.?\b/i,
   /\b(?:info@cibcassetmanagement\.com|www\.cibc\.com\/etfs)\b/i
  ],
- title:/^\s*(CIBC\s+[^\n]{3,160}?(?:Pool|Portfolio|Fund|ETF))\s*$/im
+ title:/^\s*(CIBC\s+[^\n]{3,160}?(?:Pool|Portfolio|Fund|ETF|Strategy))\s*$/im
 };
 const fmcConfig_cibc={titleScanPages:2};
 
@@ -28,7 +28,7 @@ function identifyFundEarly_cibc(pages,profile,head){
  const candidate=lines.slice(Math.max(0,index-3),index)
   .filter(s=>!/^CIBC\s+(?:ASSET|GLOBAL)\s+MANAGEMENT\b/i.test(s))
   .join(' ').replace(/\s+/g,' ').trim();
- if(candidate.length>=12&&candidate.length<=190&&/\b(?:Fund|Pool|Portfolio|ETF)$/i.test(candidate))return candidate;
+ if(candidate.length>=12&&candidate.length<=190&&/\b(?:Fund|Pool|Portfolio|ETF|Strategy)$/i.test(candidate))return candidate;
  return undefined;
 }
 // @mrfp:extraction
