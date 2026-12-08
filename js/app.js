@@ -6,9 +6,11 @@ const store=global.MRFP_STORAGE,engine=global.MRFP_ENGINE,reader=global.MRFP_PDF
 let selectedFile=null,active=null,previewUrl=null,stagedRescan=null,busy=false;
 let dataFilterState={active:false,source:'paste',rawText:'',entries:[],matches:[],unmatched:[],matchedCount:0,page:0};
 let excelFilterWorkbook=null,excelFilterBusy=false,excelFilterPreviewPage=0;
+let lcoreValidationState=null,lcoreExportBusy=false;
+let hasListedLcoreRows=false,hasSavedLcoreRows=false;
 // Cached index of every saved extraction, not just the document currently shown.
 let filterDocumentCache=[];
-let recentListedHashes=new Set();
+let recentListedHashes=new Set(),hasSavedExportDocs=false,recentSelectionPending=false;
 // UI-only state: keep independent fund tables collapsed across edit/re-render.
 const collapsedResultFunds=new Map();
 const html=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -54,7 +56,7 @@ function financialResultTables(results,doc){
 }
 function status(message,percent){$('status').textContent=message;if(percent!==undefined)$('progressBar').style.width=Math.max(0,Math.min(100,percent))+'%';}
 function error(e){status(e?.message||String(e));$('libnotice').textContent=(e?.message||String(e));$('libnotice').className='libnotice error';console.error(e);}
-function setBusy(b){busy=b;$('extract').disabled=b;$('rescan').disabled=b;$('extractText').disabled=b;$('pdf').disabled=b;$('settingsOpen').disabled=b;document.querySelectorAll('.nav-btn').forEach(n=>n.disabled=b);updateBatchDisplay();updateRecentListControls();}
+function setBusy(b){busy=b;$('extract').disabled=b;$('rescan').disabled=b;$('extractText').disabled=b;$('pdf').disabled=b;$('settingsOpen').disabled=b;document.querySelectorAll('.nav-btn').forEach(n=>n.disabled=b);$('exportAll').disabled=b||!hasSavedExportDocs;$('exportListed').disabled=b||!recentListedHashes.size;if(b)closeDownloadMenus();updateDataFilterControls();updateBatchDisplay();updateRecentListControls();}
 function notices(message,good=false){$('libnotice').textContent=message;$('libnotice').className='libnotice '+(good?'good':'');}
 async function ensureLibrary(){
  try{await reader.ensurePdf();notices('PDF.js ready. PDFs are processed in this browser; no document is uploaded to a server.',true);return true;}
@@ -77,6 +79,7 @@ function stageSelectedFile(file){
  $('result').replaceChildren();$('details').replaceChildren();
  $('download').classList.add('hidden');$('actions').classList.add('hidden');
  $('rescanPanel').classList.add('hidden');$('overview').classList.remove('hidden');
+ updateShowedDownloadControl();updateLcoreDownloadControls();
  status(selectedFile?'PDF selected — preview ready; click Extract ratios':'Ready',0);
  history().catch(error);
 }
@@ -264,25 +267,48 @@ function updateRecentListControls(){
  const selected=!!(active?.hash&&recentListedHashes.has(active.hash));
  button.disabled=busy||!selected;
  button.title=selected?`Remove ${docFundName(active)} from Recent Documents`:'Select a document in Recent Documents first';
- document.querySelectorAll('#history button.item').forEach(item=>item.classList.toggle('active',item.dataset.hash===active?.hash&&selected));
+ document.querySelectorAll('#history button.item').forEach(item=>{
+  const isActive=item.dataset.hash===active?.hash&&selected;
+  item.classList.toggle('active',isActive);item.setAttribute('aria-pressed',String(isActive));
+  item.title=isActive?'Close saved results':'Open saved results';
+ });
 }
 async function history(){
- const list=await store.listed();
+ const list=await store.listed(),saved=await store.all();
+ hasSavedExportDocs=saved.length>0;
+ hasSavedLcoreRows=saved.some(doc=>Array.isArray(doc.results)&&doc.results.length>0);
+ hasListedLcoreRows=list.some(doc=>Array.isArray(doc.results)&&doc.results.length>0);
+ $('exportAll').disabled=busy||!hasSavedExportDocs;
  recentListedHashes=new Set(list.map(d=>d.hash).filter(Boolean));
  await refreshFilterDocumentCache();
- $('exportListed').classList.toggle('hidden',!list.length);
+ updateLcoreDownloadControls();
+ $('exportListed').disabled=busy||!list.length;
+ $('exportListed').title=list.length?'Download results for every document in Recent Documents':'No documents currently in Recent Documents';
  $('recentCount').textContent=`${list.length} listed`;
  $('clearList').disabled=busy||!list.length;
  updateRecentListControls();
- $('history').innerHTML=list.map(d=>`<button type="button" class="item ${active?.hash===d.hash?'active':''}" data-hash="${html(d.hash)}" title="Open saved results for ${html(d.filename)}"><span class="recent-item-name">${html(docFundName(d))}</span><span class="recent-item-file">${html(d.filename)}</span><span class="meta">${(d.results||[]).length} classes · ${html(docMRFPDate(d))} · ${html(new Date(d.updated||0).toLocaleString())} · ${d.verified?'Verified':'Unverified'}</span></button>`).join('')||'<p class="muted recent-empty">No recent documents yet. Extract a PDF or restore a saved fund from History.</p>';
- $('history').querySelectorAll('button.item').forEach(b=>b.onclick=async()=>{
-  if(busy)return;
-  currentBatchSelection=null;openedFromHistory=false;updateHistoryReturn();
-  await loadSaved(b.dataset.hash);updateBatchDisplay();
- });
+ $('history').innerHTML=list.map(d=>`<button type="button" class="item ${active?.hash===d.hash?'active':''}" data-hash="${html(d.hash)}" aria-pressed="${active?.hash===d.hash}" title="${active?.hash===d.hash?'Close':'Open'} saved results for ${html(d.filename)}"><span class="recent-item-name">${html(docFundName(d))}</span><span class="recent-item-file">${html(d.filename)}</span><span class="meta">${(d.results||[]).length} classes · ${html(docMRFPDate(d))} · ${html(new Date(d.updated||0).toLocaleString())} · ${d.verified?'Verified':'Unverified'}</span></button>`).join('')||'<p class="muted recent-empty">No recent documents yet. Extract a PDF or restore a saved fund from History.</p>';
+ $('history').querySelectorAll('button.item').forEach(b=>b.onclick=()=>toggleRecentDocument(b.dataset.hash).catch(error));
  await renderHistoryPage(); if(pageName==='reports')await renderReports();
  for(const entry of batchEntries){if(entry.hash){const latest=await store.get(entry.hash);if(latest)entry.snapshot=latest;}}
  updateBatchDisplay();
+}
+// Toggle only the displayed document; never mutate saved history or the upload queue.
+async function toggleRecentDocument(hash){
+ if(busy||recentSelectionPending)return;
+ recentSelectionPending=true;
+ try{
+  currentBatchSelection=null;openedFromHistory=false;updateHistoryReturn();
+  if(active?.hash===hash){
+   clearDisplayedDocument();
+   $('overview').innerHTML='<div class="emptyIcon">▤</div>Upload a fund report and click <b>Extract ratios</b>.<br><small>MER, TER and portfolio turnover are detected automatically.</small>';
+   $('filename').textContent=batchEntries.length===0?'No PDFs selected':`${batchEntries.length} PDFs selected`;
+   status('Ready',0);
+   updateBatchDisplay();
+   return;
+  }
+  await loadSaved(hash);updateBatchDisplay();
+ }finally{recentSelectionPending=false;}
 }
 async function loadSaved(hash){
  const d=await store.get(hash);if(!d)throw Error('Document missing from local browser storage');
@@ -464,12 +490,13 @@ function parseDataFilterEntries(rawText){
   if(!name||!normalized)continue;
   const existing=byName.get(normalized);
   if(existing){
-   // If the same request is pasted more than once, retain an available ID
-   // from either line without creating duplicate matching rows.
+   // Keep every distinct supplied ID for LCORE collision review, even when
+   // the existing filtered CSV continues to use the first ID.
+   if(parsed.lipperId&&!existing.lipperIds.includes(parsed.lipperId))existing.lipperIds.push(parsed.lipperId);
    if(!existing.lipperId&&parsed.lipperId)existing.lipperId=parsed.lipperId;
    continue;
   }
-  const entry={raw,name,normalized,lipperId:parsed.lipperId||''};
+  const entry={raw,name,normalized,lipperId:parsed.lipperId||'',lipperIds:parsed.lipperId?[parsed.lipperId]:[]};
   byName.set(normalized,entry);entries.push(entry);
  }
  return entries;
@@ -667,7 +694,20 @@ function buildDataFilterResultsFromEntries(entries){
  }
  return {entries,matches:[...matchesByKey.values()],unmatched,matchedCount:matchedLines.length};
 }
+function updateShowedDownloadControl(){
+ const button=$('exportShowed');
+ if(!button)return;
+ // Only an individual PDF's extracted table qualifies as the "showed" view.
+ // Filtered-results tables can contain rows from multiple PDFs; export those
+ // exclusively with Download Filtered Data instead.
+ const showingDocument=!!active&&!dataFilterState.active&&Array.isArray(active.results)&&active.results.length>0
+  &&!!$('result').querySelector('table[aria-label="Extracted financial ratios"]');
+ button.disabled=busy||!showingDocument;
+ button.title=button.disabled?'Open a PDF with extracted results to download its data':'Download all extracted rows from the PDF currently shown';
+}
 function updateDataFilterControls(){
+ updateShowedDownloadControl();
+ updateLcoreDownloadControls();
  const open=$('dataFilterOpen'),upload=$('excelFilterOpen'),clear=$('dataFilterClear'),exportButton=$('exportFiltered');
  if(!open||!clear||!exportButton)return;
  const available=collectFilterDocuments().length>0;
@@ -754,8 +794,12 @@ function entriesFromExcelRows(rows){
   if(!name||!normalized)continue;
   const lipperId=String(row.lipperId??'').trim();
   const prior=byName.get(normalized);
-  if(prior){if(!prior.lipperId&&lipperId)prior.lipperId=lipperId;continue;}
-  const entry={raw:name,name,normalized,lipperId};
+  if(prior){
+   if(lipperId&&!prior.lipperIds.includes(lipperId))prior.lipperIds.push(lipperId);
+   if(!prior.lipperId&&lipperId)prior.lipperId=lipperId;
+   continue;
+  }
+  const entry={raw:name,name,normalized,lipperId,lipperIds:lipperId?[lipperId]:[]};
   byName.set(normalized,entry);entries.push(entry);
  }
  return entries;
@@ -911,6 +955,159 @@ function exportFilteredResults(){
  const date=new Date().toISOString().slice(0,10);
  download(new Blob([csv],{type:'text/csv;charset=utf-8'}),`MRFP_Filtered_Results_${date}.csv`);
 }
+/* LCORE export scope is independent of an active Text/Excel filter.
+   Supplied Lipper IDs are applied by verified fund/class match only. */
+const LCORE_SCOPES={showed:'Download Showed Data',listed:'Download Current Listed Data',filtered:'Download Filtered Data',all:'Download All Data Extracted'};
+function lcoreSelectedScope(){return document.querySelector('input[name="lcoreScope"]:checked')?.value||'all';}
+function lcoreScopeAvailability(){
+ const showingDocument=!!active&&!dataFilterState.active&&Array.isArray(active.results)&&active.results.length>0&&
+  !!$('result').querySelector('table[aria-label="Extracted financial ratios"]');
+ return {showed:showingDocument,listed:hasListedLcoreRows,filtered:!!dataFilterState.active&&dataFilterState.matches.length>0,all:hasSavedLcoreRows};
+}
+function updateLcoreDownloadControls(){
+ const availability=lcoreScopeAvailability(),locked=busy||lcoreExportBusy;
+ for(const [scope,available] of Object.entries(availability)){
+  const input=$('lcoreScope'+scope[0].toUpperCase()+scope.slice(1));
+  if(input)input.disabled=locked||!available;
+ }
+ const scope=lcoreSelectedScope(),enabled=!locked&&availability[scope];
+ $('lcoreDownload').disabled=!enabled;
+ let note=availability[scope]?`${LCORE_SCOPES[scope]} · ${$('lcoreFormat').value.toUpperCase()} · Lipper IDs assigned only where matched`:
+  scope==='showed'&&dataFilterState.active?'Clear the active filter to export one opened PDF.':
+  scope==='filtered'?'Apply a Text/Excel filter with matches first.':
+  scope==='listed'?'No extracted results in Recent Documents.':
+  scope==='all'?'No saved extraction results available.':'Open a PDF with extracted results first.';
+ $('lcoreScopeNote').textContent=note;
+}
+function lcoreGroupInfo(row,doc){
+ const parts=dataFilterRowFundParts(row);
+ const title=String(row?.fund_name||'').trim()||'Unidentified fund';
+ const identifier=parts.classIsPlaceholder?'':(row?.class_identity||parts.classText||row?.class_name||'');
+ const codes=classDescriptorCodes(identifier);
+ const code=codes.length?codes.join(' / '):(parts.classIsPlaceholder?'fund-level':normalizeDataFilterClassText(identifier)||'fund-level');
+ // Across periods, the same FMC/fund/class shares one ID; different FMCs do not.
+ const fmc=normalizeDataFilterText(row?.fmc_key||row?.fmc||rowFmcLabel(doc,row));
+ const groupKey=fmc+'\0'+normalizeDataFilterClassText(parts.baseFundText||title)+'\0'+code;
+ const classLabel=parts.classIsPlaceholder?'Fund-level':String(row?.class_name||'Fund-level').trim();
+ return {groupKey,groupLabel:title+' — '+classLabel+(fmc?' ('+fmc+')':'')};
+}
+function lcoreItemsFromDocs(docs){
+ const seen=new Set(),items=[];
+ for(const doc of docs||[]){
+  if(!doc||!Array.isArray(doc.results)||!doc.results.length)continue;
+  // Only a trustworthy document hash can justify de-duplication.
+  // Equal filenames may refer to different financial reports.
+  const key=String(doc.hash||'');
+  if(key&&seen.has(key))continue;
+  if(key)seen.add(key);
+  for(const row of doc.results)items.push({row,doc});
+ }
+ return items;
+}
+async function lcoreSourceItems(scope){
+ if(scope==='showed')return active&&Array.isArray(active.results)?active.results.map(row=>({row,doc:active})):[];
+ if(scope==='filtered')return (dataFilterState.matches||[]).map(item=>({row:item.row,doc:item.doc}));
+ if(scope==='listed')return lcoreItemsFromDocs(await store.listed());
+ if(scope==='all')return lcoreItemsFromDocs(await store.all());
+ throw Error('Unsupported LCORE download scope');
+}
+async function buildLcorePlan(scope){
+ if(!global.MRFP_LCORE_EXPORT)throw Error('LCORE export module is missing (js/lcore-export.js).');
+ const items=await lcoreSourceItems(scope);
+ const rows=items.map(item=>({row:item.row,...lcoreGroupInfo(item.row,item.doc)}));
+ const entries=[];
+ // Filter mappings are export metadata only: for Listed/All/Showed, include
+ // unmatched rows with blank IDs. Do not restrict records to filter matches.
+ if(dataFilterState.active){
+  for(const entry of dataFilterState.entries){
+   const candidates=items.map((item,index)=>({item,index})).filter(({item})=>dataFilterLineMatchesRow(entry,item.row));
+   if(!candidates.length)continue;
+   const longest=Math.max(...candidates.map(({item})=>dataFilterRowFundParts(item.row).baseFund.length));
+   const targets=candidates.filter(({item})=>dataFilterRowFundParts(item.row).baseFund.length===longest).map(({index})=>index);
+   entries.push({name:entry.name,lipperId:entry.lipperId,ids:entry.lipperIds||[entry.lipperId],targets});
+  }
+ }
+ return global.MRFP_LCORE_EXPORT.prepare(rows,entries);
+}
+function saveLcoreFile(rows,type){
+ const file=global.MRFP_LCORE_EXPORT.serialize(rows,type);
+ const date=new Date().toISOString().slice(0,10);
+ download(new Blob([file],{type:type==='csv'?'text/csv;charset=utf-8':'text/plain;charset=utf-8'}),`MRFP_LCORE_Loader_${date}.${type}`);
+}
+function closeLcoreValidation(){
+ const dialog=$('lcoreValidationDialog');if(dialog.open)dialog.close();
+ lcoreValidationState=null;
+}
+function lcoreSelectMarkup(options,value,placeholder){
+ return `<option value="" ${!value?'selected':''} disabled>${html(placeholder)}</option>`+
+  options.map(({value:optionValue,label})=>`<option value="${html(optionValue)}" ${value===optionValue?'selected':''}>${html(label)}</option>`).join('');
+}
+function updateLcoreValidation(){
+ if(!lcoreValidationState)return;
+ const s=lcoreValidationState;
+ const result=global.MRFP_LCORE_EXPORT.resolve(s.plan,s.choices,s.conflictChoices,s.duplicateChoices);
+ const issues=$('lcoreValidationIssues');
+ // Re-render the dynamic conflict groups only; preserve focus in selectors
+ // for the main ambiguities when updating the preview.
+ issues.querySelectorAll('.lcore-dynamic').forEach(node=>node.remove());
+ for(const conflict of result.conflicts){
+  const article=document.createElement('div');article.className='lcore-issue lcore-dynamic';
+  article.innerHTML=`<strong>Conflicting IDs — ${html(conflict.label)}</strong><p>Multiple supplied IDs target this same Share Class. Select one or leave blank.</p>
+   <select aria-label="Resolve conflicting Lipper IDs">${lcoreSelectMarkup([
+    ...conflict.ids.map(id=>({value:id,label:'Use Lipper ID '+id})),{value:'blank',label:'Leave Lipper ID blank'}
+   ],s.conflictChoices[conflict.group],'Select Lipper ID')}</select>`;
+  issues.appendChild(article);
+  article.querySelector('select').addEventListener('change',event=>{s.conflictChoices[conflict.group]=event.target.value;updateLcoreValidation();});
+ }
+ for(const duplicate of result.duplicates){
+  const article=document.createElement('div');article.className='lcore-issue lcore-dynamic';
+  // HTML attributes cannot faithfully carry the canonical group key because
+  // it contains a NUL separator. Render safe option indices instead.
+  const options=duplicate.groups.map((group,i)=>({value:'group'+i,label:group.label,actual:group.key}));
+  const selected=options.find(option=>option.actual===s.duplicateChoices[duplicate.id])?.value||s.duplicateChoices[duplicate.id];
+  article.innerHTML=`<strong>Duplicate ID across Share Classes — ${html(duplicate.id)}</strong><p>One Lipper ID is assigned to different classes. Choose the correct class or leave it blank for all.</p>
+   <select aria-label="Resolve duplicate Lipper ID" data-duplicate="${html(duplicate.id)}">${lcoreSelectMarkup([
+    ...options,{value:'blank',label:'Leave Lipper ID blank'}
+   ],selected,'Select Share Class')}</select>`;
+  issues.appendChild(article);
+  article.querySelector('select').addEventListener('change',event=>{
+   s.duplicateChoices[duplicate.id]=options.find(option=>option.value===event.target.value)?.actual||event.target.value;
+   updateLcoreValidation();
+  });
+ }
+ const unresolved=result.pending.length+result.conflicts.length+result.duplicates.length;
+ $('lcoreValidationSummary').textContent=`${s.plan.issues.length} ambiguous input ${s.plan.issues.length===1?'entry':'entries'} · ${result.conflicts.length} conflicting class assignments · ${result.duplicates.length} duplicate-ID issues`;
+ $('lcoreValidationStatus').textContent=unresolved?`${unresolved} decision${unresolved===1?'':'s'} remaining`:'All mappings reviewed. Download is ready.';
+ $('lcoreValidationConfirm').disabled=!result.ready;
+ $('lcorePreviewCount').textContent=`${result.rows.length} rows · ${s.type.toUpperCase()}`;
+ const display=result.rows.slice(0,12);
+ $('lcorePreviewTable').innerHTML=`<table aria-label="LCORE export preview"><thead><tr>${global.MRFP_LCORE_EXPORT.HEADERS.map(h=>`<th>${html(h)}</th>`).join('')}</tr></thead><tbody>${display.map(row=>`<tr><td>${html(row.lipperId||'')}</td><td>${html(global.MRFP_LCORE_EXPORT.metric(row.MER))}</td><td>${html(global.MRFP_LCORE_EXPORT.metric(row.TER))}</td><td>${html(global.MRFP_LCORE_EXPORT.metric(row.PTR))}</td><td>${html(global.MRFP_LCORE_EXPORT.dateUS(row.report_date))}</td></tr>`).join('')}</tbody></table>${result.rows.length>display.length?`<p class="filter-dialog-hint">Showing first ${display.length} of ${result.rows.length} rows. The download includes all rows.</p>`:''}`;
+ s.result=result;
+}
+async function startLcoreExport(){
+ const scope=lcoreSelectedScope(),type=$('lcoreFormat').value;
+ if(busy||lcoreExportBusy||$('lcoreDownload').disabled)return;
+ lcoreExportBusy=true;updateLcoreDownloadControls();closeDownloadMenus();
+ try{
+  const plan=await buildLcorePlan(scope);
+  if(!plan.items.length){alert('No extracted results are available in the selected scope.');return;}
+  const state={plan,type,scope,choices:{},conflictChoices:{},duplicateChoices:{}};
+  const initial=global.MRFP_LCORE_EXPORT.resolve(plan);
+  if(initial.ready){saveLcoreFile(initial.rows,type);return;}
+  lcoreValidationState=state;
+  const issues=$('lcoreValidationIssues');issues.replaceChildren();
+  for(const issue of plan.issues){
+   const article=document.createElement('div');article.className='lcore-issue';
+   article.innerHTML=`<strong>${html(issue.name)}</strong><p>Provided ID${issue.ids.length>1?'s':''}: ${html(issue.ids.join(', '))} · ${issue.groups.length} distinct Share Class match${issue.groups.length===1?'':'es'}. Assign to one Share Class, or explicitly leave blank.</p>
+    <select aria-label="Lipper ID mapping for ${html(issue.name)}" data-issue="${html(issue.key)}">${lcoreSelectMarkup([...issue.options,{value:'blank',label:'Leave Lipper ID blank'}],null,'Select Share Class')}</select>`;
+   issues.appendChild(article);
+   article.querySelector('select').addEventListener('change',event=>{state.choices[issue.key]=event.target.value;updateLcoreValidation();});
+  }
+  updateLcoreValidation();
+  $('lcoreValidationDialog').showModal();
+ }catch(e){error(e);alert('LCORE export could not be created: '+(e.message||e));}
+ finally{lcoreExportBusy=false;updateLcoreDownloadControls();}
+}
 function clearDisplayedDocument(){
  resetDataFilter(false);
  selectedFile=null;active=null;stagedRescan=null;
@@ -919,16 +1116,14 @@ function clearDisplayedDocument(){
  $('result').replaceChildren();$('details').replaceChildren();
  $('download').classList.add('hidden');$('actions').classList.add('hidden');
  $('rescanPanel').classList.add('hidden');$('overview').classList.remove('hidden');
+ updateShowedDownloadControl();updateLcoreDownloadControls();
 }
 
 function bindSettings(){
- const settings=$('settingsDialog'),confirmBox=$('confirmDialog');
+ const confirmBox=$('confirmDialog');
  let action=null;
- $('settingsOpen').onclick=()=>{if(!busy)settings.showModal();};
- $('settingsClose').onclick=()=>settings.close();
  $('confirmClose').onclick=()=>confirmBox.close();
  $('confirmCancel').onclick=()=>confirmBox.close();
- settings.addEventListener('click',e=>{if(e.target===settings)settings.close();});
  confirmBox.addEventListener('click',e=>{if(e.target===confirmBox)confirmBox.close();});
  function ask(which){
   if(busy)return;
@@ -960,7 +1155,8 @@ function bindSettings(){
     clearDisplayedDocument();batchEntries=[];currentBatchSelection=null;updateBatchDisplay();await history();
     status(`Reset complete — ${count} saved ${count===1?'document':'documents'} deleted`,0);
    }
-   confirmBox.close();settings.close();
+   confirmBox.close();
+   await renderStorageInfo();
   }catch(e){error(e);alert('Nothing was intentionally reset after this storage error. '+(e?.message||e));}
   finally{$('confirmProceed').disabled=false;}
  };
@@ -1265,11 +1461,6 @@ async function renderStorageInfo(){
  const docs=await store.all(),pdfs=docs.filter(d=>d.blob).length;
  $('storageOverview').textContent=`${docs.length} saved documents · ${pdfs} original PDF copies · ${docs.length-pdfs} without original PDFs · ${store.isTemporary()?'Temporary (storage blocked; data may disappear on refresh)':'IndexedDB persistent storage'}.`;
 }
-function showSettingTab(name){
- document.querySelectorAll('.setting-tab').forEach(b=>b.classList.toggle('is-active',b.dataset.setting===name));
- for(const key of ['general','extraction','storage','about'])$('settings'+key[0].toUpperCase()+key.slice(1)).classList.toggle('hidden',key!==name);
- if(name==='storage')renderStorageInfo().catch(error);
-}
 async function backupHistory(){
  const docs=(await store.all()).map(store.slim);
  download(new Blob([JSON.stringify({schema:'MRFP-v4-results-backup',version:1,exportedAt:new Date().toISOString(),notice:'Original PDF files are not included.',docs},null,2)],{type:'application/json'}),`MRFP_History_Backup_${new Date().toISOString().slice(0,10)}.json`);
@@ -1290,11 +1481,28 @@ async function importHistory(file){
  }
  await history();await renderStorageInfo();status(`Imported ${added} new records; skipped ${skipped}`,0);
 }
+/* PDF queue visibility is a presentation preference only; selected files stay in memory. */
+function initPdfListToggle(){
+ const panel=$('batchPanel');
+ const toggle=$('togglePdfList');
+ if(!panel||!toggle)return;
+ function render(){
+  const expanded=!panel.classList.contains('is-collapsed');
+  toggle.textContent=expanded?'Hide PDF List':'Show PDF List';
+  toggle.setAttribute('aria-expanded',String(expanded));
+ }
+ toggle.addEventListener('click',()=>{
+  panel.classList.toggle('is-collapsed');
+  render();
+ });
+ render();
+}
 function bindV4(){
  document.querySelectorAll('.nav-btn').forEach(btn=>btn.onclick=()=>{if(!busy)setPage(btn.dataset.page);});
  $('pdf').addEventListener('change',e=>addBatchFiles(e.target.files||[]));
  $('extract').onclick=processBatch;
  $('newBatch').onclick=clearBatch;
+ initPdfListToggle();
  const bar=$('uploadZone');
  bar.addEventListener('dragover',e=>{e.preventDefault();bar.classList.add('dragging');});
  bar.addEventListener('dragleave',()=>bar.classList.remove('dragging'));
@@ -1308,18 +1516,42 @@ function bindV4(){
  $('historyRefresh').onclick=()=>renderHistoryPage().catch(error);
  $('reportPeriod').onchange=()=>renderReports().catch(error);
  $('reportExport').onclick=exportReport;
- for(const b of document.querySelectorAll('.setting-tab'))b.onclick=()=>showSettingTab(b.dataset.setting);
  $('prefTheme').value=prefs.theme;$('prefLanding').value=prefs.landing;$('prefOCR').checked=prefs.ocr!==false;
  $('prefTheme').onchange=e=>{prefs.theme=e.target.value;savePrefs();applyTheme();};
  $('prefLanding').onchange=e=>{prefs.landing=e.target.value;savePrefs();};
  $('prefOCR').onchange=e=>{prefs.ocr=e.target.checked;savePrefs();};
  $('backupHistory').onclick=()=>backupHistory().catch(error);
  $('importHistory').onchange=e=>{const f=e.target.files?.[0];if(f)importHistory(f).catch(err=>{error(err);alert(err.message);});e.target.value='';};
- $('openLegacySettings').onclick=()=>{if(!busy)$('settingsDialog').showModal();};
  applyTheme();updateBatchDisplay();setPage(prefs.landing);
 }
 
+function closeDownloadMenus(){
+ for(const id of ['downloadMenu','lcoreMenu']){
+  const menu=$(id);if(menu)menu.open=false;
+ }
+}
+function closeDownloadMenu(){closeDownloadMenus();}
+function bindDownloadMenu(){
+ const menus=['downloadMenu','lcoreMenu'];
+ // Native details/summary remains keyboard and touch accessible.
+ for(const id of menus){
+  const menu=$(id);
+  menu.addEventListener('toggle',()=>{
+   if(menu.open)for(const other of menus)if(other!==id)$(other).open=false;
+  });
+ }
+ document.addEventListener('click',event=>{
+  for(const id of menus){const menu=$(id);if(menu.open&&!menu.contains(event.target))menu.open=false;}
+ });
+ document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'){
+   const opened=menus.find(id=>$(id).open);
+   if(opened){event.preventDefault();$(opened).open=false;$(opened==='downloadMenu'?'downloadMenuToggle':'lcoreMenuToggle').focus();}
+  }
+ });
+}
 function bind(){
+ bindDownloadMenu();
  bindSettings();bindV4();
  $('extractText').onclick=scanPasted;
  $('verify').onclick=async()=>{
@@ -1341,9 +1573,28 @@ function bind(){
  };
  $('removeFromList').onclick=()=>removeSelectedFromRecentList().catch(error);
  $('viewAllHistory').onclick=()=>{if(!busy)setPage('history');};
- for(const [id,scope] of [['download','current'],['exportAll','all'],['exportListed','listed']]){
-  $(id).onclick=e=>{e.preventDefault();exportDocs(scope,'xlsx');};
+ for(const [id,scope] of [['download','current'],['exportShowed','current'],['exportAll','all'],['exportListed','listed']]){
+  $(id).onclick=e=>{
+   e.preventDefault();
+   if(id==='exportShowed')updateShowedDownloadControl();
+   if($(id).disabled)return;
+   closeDownloadMenu();exportDocs(scope,'xlsx');
+  };
  }
+ document.querySelectorAll('input[name="lcoreScope"]').forEach(input=>input.addEventListener('change',updateLcoreDownloadControls));
+ $('lcoreFormat').addEventListener('change',updateLcoreDownloadControls);
+ $('lcoreDownload').onclick=()=>startLcoreExport();
+ $('lcoreValidationClose').onclick=closeLcoreValidation;
+ $('lcoreValidationCancel').onclick=closeLcoreValidation;
+ $('lcoreValidationDialog').addEventListener('click',event=>{if(event.target===$('lcoreValidationDialog'))closeLcoreValidation();});
+ $('lcoreValidationDialog').addEventListener('close',()=>{lcoreValidationState=null;});
+ $('lcoreValidationConfirm').onclick=()=>{
+  const state=lcoreValidationState;
+  if(!state)return;
+  const result=global.MRFP_LCORE_EXPORT.resolve(state.plan,state.choices,state.conflictChoices,state.duplicateChoices);
+  if(!result.ready)return;
+  saveLcoreFile(result.rows,state.type);closeLcoreValidation();
+ };
  $('excelFilterOpen').onclick=()=>openExcelFilePicker();
  $('excelFilterFile').onchange=event=>{
   const file=event.target.files?.[0];
@@ -1370,7 +1621,7 @@ function bind(){
   if(applyDataFilter($('dataFilterInput').value))$('dataFilterDialog').close();
  };
  $('dataFilterClear').onclick=()=>resetDataFilter(true);
- $('exportFiltered').onclick=exportFilteredResults;
+ $('exportFiltered').onclick=()=>{closeDownloadMenu();exportFilteredResults();};
  $('dataFilterDialog').addEventListener('click',event=>{if(event.target===$('dataFilterDialog'))$('dataFilterDialog').close();});
  $('dataFilterInput').addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter')$('dataFilterApply').click();});
  updateDataFilterControls();
