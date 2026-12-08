@@ -55,7 +55,9 @@ function getShell(n){return $('evidencePages').querySelector(`[data-page="${n}"]
 function showOverlay(n){
  const shell=getShell(n);if(!shell)return;
  const layer=shell.querySelector('.evidence-layer');layer.replaceChildren();
- const focusLayer=shell.querySelector('.evidence-focus-layer');focusLayer?.replaceChildren();
+ // Focused and default markers share the same PDF-coordinate overlay.
+ // The old screen-blend layer is intentionally unused: it recolored black glyphs orange.
+ shell.querySelector('.evidence-focus-layer')?.replaceChildren();
  const cached=state.cache.get(n);if(!cached?.viewport)return;
  for(const e of state.overlay.filter(x=>x.page===n)){
   const rect=cached.viewport.convertToViewportRectangle([e.box.x,e.box.y,e.box.x+e.box.w,e.box.y+e.box.h]);
@@ -66,13 +68,25 @@ function showOverlay(n){
   if(isFocused)mark.classList.add('is-focused');
   mark.style.left=x+'px';mark.style.top=y+'px';mark.style.width=width+'px';mark.style.height=height+'px';
   mark.title=`${e.className||'Class/Series'} · ${e.metric} — original PDF: ${e.isMissing?'missing ('+(e.sourceText||'—')+')':(e.sourceText??e.value)}`;
-  if(isFocused&&focusLayer){
-   // Keep the orange box visible on the normal overlay layer while the second
-   // screen-blended layer recolors only the PDF glyphs inside that same cell.
-   const box=document.createElement('div');box.className='pdf-evidence-focus-box';
-   box.style.left=x+'px';box.style.top=y+'px';box.style.width=width+'px';box.style.height=height+'px';
-   layer.appendChild(box);focusLayer.appendChild(mark);
-  }else layer.appendChild(mark);
+  if(isFocused&&cached.canvas){
+   // PDF text is rasterized into an opaque PDF.js canvas, not an HTML text node.
+   // Reproduce only the original source-cell pixels, then multiply by yellow:
+   // black PDF glyphs stay black, white paper turns yellow, with no added border
+   // or replacement/guessed text. Render at the PDF canvas's real pixel density.
+   const source=cached.canvas;
+   const pixelX=source.width/cached.viewport.width,pixelY=source.height/cached.viewport.height;
+   const chip=document.createElement('canvas');chip.className='pdf-evidence-focus-pixels';
+   chip.width=Math.max(1,Math.ceil(width*pixelX));chip.height=Math.max(1,Math.ceil(height*pixelY));
+   const ctx=chip.getContext('2d');
+   if(ctx){
+    ctx.drawImage(source,-x*pixelX,-y*pixelY);
+    ctx.globalCompositeOperation='multiply';ctx.fillStyle='#ffdf74';
+    ctx.fillRect(0,0,chip.width,chip.height);
+    ctx.globalCompositeOperation='source-over';
+    mark.appendChild(chip);
+   }
+  }
+  layer.appendChild(mark);
  }
 }
 async function render(n){
