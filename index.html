@@ -2,43 +2,75 @@
 <link rel="icon" type="image/png" href="./Assets/Icons/LSEG.jpg">
 <link rel="stylesheet" href="css/style.css"></head><body>
 <header class="app-header">
-  <div class="app-brand"><h1>MRFP Extractor Canada <span>Browser v7</span></h1><small>Automated Management Expense · Total Expense Ratio · Portfolio Turnover</small></div>
+  <div class="app-brand"><h1>MAPLE - CA <span>Browser v7</span></h1><small>MRFP Automated Processing Logging Extraction - Canada</small></div>
   <nav class="topnav" aria-label="Main navigation">
-    <button type="button" class="nav-btn is-active" data-page="extract" aria-current="page"><span aria-hidden="true">▤</span> Extract</button>
-    <button type="button" class="nav-btn" data-page="history"><span aria-hidden="true">◷</span> History</button>
-    <button type="button" class="nav-btn" data-page="reports"><span aria-hidden="true">▥</span> Reports</button>
-    <button type="button" class="nav-btn" data-page="settings" id="settingsOpen"><span aria-hidden="true">⚙</span> Settings</button>
+    <button type="button" class="nav-btn is-active" data-page="extract" aria-current="page"> Extract </button>
+    <button type="button" class="nav-btn" data-page="history"> History </button>
+    <button type="button" class="nav-btn" data-page="reports"> Reports </button>
+    <button type="button" class="nav-btn" data-page="settings" id="settingsOpen"> Settings </button>
   </nav>
 </header>
-<div id="extractPage" class="app-page"><div class="toolbar" id="uploadZone"><label class="pick">Choose PDFs <input id="pdf" type="file" accept="application/pdf,.pdf" multiple></label><span id="filename">No PDFs selected</span><button id="extract">Extract selected PDFs <span>→</span></button><span id="status" role="status">Ready</span></div>
+<div id="extractPage" class="app-page"><div class="toolbar" id="uploadZone"><label class="pick">Choose PDFs <input id="pdf" type="file" accept="application/pdf,.pdf" multiple></label><span id="filename">No PDFs selected</span><button id="extract">Extract selected PDFs</button><span id="status" role="status">Ready</span></div>
 <div id="libnotice" class="libnotice">PDF.js library loading…</div>
 <div class="progress" id="progress" aria-hidden="true"><div id="progressBar"></div></div>
 <div class="batch-panel" id="batchPanel">
-  <div class="batch-panel-title"><div><strong>Upload queue <span id="batchCount">0 / 10 files selected</span></strong><p>Select or drop up to ten PDFs; each is scanned sequentially with the existing extraction engine.</p></div><button id="newBatch" class="ghost" type="button">Clear batch</button></div>
+  <div class="batch-panel-title">
+    <div class="batch-panel-heading">
+      <div class="batch-panel-heading-row">
+        <strong>Upload queue <span id="batchCount">0 / 10 files selected</span></strong>
+        <button id="togglePdfList" class="ghost batch-list-toggle" type="button" aria-controls="batchList batchSummary" aria-expanded="true">Hide PDF List</button>
+      </div>
+      <p>Select or drop up to ten PDFs; each is scanned sequentially with the existing extraction engine.</p>
+    </div>
+    <button id="newBatch" class="ghost" type="button">Clear batch</button>
+  </div>
   <div id="batchList" class="batch-list" aria-label="Selected documents"><span class="muted">Choose PDF files to prepare a batch.</span></div>
   <div id="batchSummary" class="batch-summary hidden" aria-live="polite"></div>
 </div>
-<div id="historyReturn" class="history-return hidden"><button type="button" id="backToHistory" class="ghost">← Back to History</button><span id="historyStatus"></span></div>
+<div id="historyReturn" class="history-return hidden"><button type="button" id="backToHistory" class="ghost">Back to History</button><span id="historyStatus"></span></div>
 <main><section class="pane">
     
-<div class="sectiontitle results-sectiontitle">
-  <div class="results-title-tools">
-    <h2>Extraction results</h2>
-    <button id="dataFilterOpen" class="data-filter-trigger" type="button" disabled title="Extract at least one PDF to enable filtering">
-      Filter using Data Needed Only
-    </button>
-    <button id="excelFilterOpen" class="data-filter-trigger" type="button" disabled title="Upload an Excel list of Asset IDs and Fund Names">Upload Filtered List</button>
-    <button id="dataFilterClear" class="data-filter-clear hidden" type="button" title="Return to all extracted results">
-      Clear Filter
-    </button>
+<div class="results-controls" aria-label="Extraction result controls">
+  <div class="results-filter-actions">
+    <button id="dataFilterOpen" class="data-filter-trigger" type="button" disabled title="Extract at least one PDF to enable filtering">Filter using Text</button>
+    <button id="excelFilterOpen" class="data-filter-trigger" type="button" disabled title="Upload an Excel list of Asset IDs and Fund Names">Upload Excel Filter</button>
+    <button id="dataFilterClear" class="data-filter-clear hidden" type="button" title="Return to all extracted results">Clear Filter</button>
   </div>
-  <div class="export-actions" aria-label="Export extraction results">
-    <a id="download" class="hidden" href="#">Export Data ↓</a>
-    <a id="exportAll" href="#">Export All Data ↓</a>
-    <a id="exportListed" class="hidden" href="#" title="Export every fund currently in Recent Documents">Export All Listed ↓</a>
-    <button id="exportFiltered" type="button" disabled title="Apply a filter with matching results first">Export Filtered ↓</button>
+  <div class="export-actions" aria-label="Download extraction results">
+    <!-- Legacy current-document export hook, kept for backward compatibility. -->
+    <a id="download" class="hidden legacy-current-export" href="#" hidden aria-hidden="true" tabindex="-1">Export Data</a>
+    <details id="downloadMenu" class="download-menu">
+      <summary id="downloadMenuToggle" aria-label="Download Data: select an option">Download Data <span class="download-chevron" aria-hidden="true">▾</span></summary>
+      <div class="download-menu-panel" aria-label="Download options">
+        <div class="download-menu-heading">Select Options</div>
+        <button id="exportShowed" class="download-option" type="button" disabled title="Open a PDF with extracted results first">Download Showed Data</button>
+        <button id="exportListed" class="download-option" type="button" disabled title="No documents currently in Recent Documents">Download Current Listed Data</button>
+        <button id="exportFiltered" class="download-option" type="button" disabled title="Apply a filter with matching results first">Download Filtered Data</button>
+        <button id="exportAll" class="download-option" type="button" disabled title="No saved extraction results available">Download All Data Extracted</button>
+      </div>
+    </details>
+    <details id="lcoreMenu" class="download-menu lcore-download-menu">
+      <summary id="lcoreMenuToggle" aria-label="Download LCORE Loader File: select data scope and format">Download LCORE Loader File <span class="download-chevron" aria-hidden="true">▾</span></summary>
+      <div class="download-menu-panel lcore-scope-panel" aria-label="LCORE export options">
+        <fieldset class="lcore-scope-group">
+          <legend class="download-menu-heading">Select Data Scope</legend>
+          <label class="lcore-scope-option"><input type="radio" name="lcoreScope" value="showed" id="lcoreScopeShowed" disabled><span>Download Showed Data</span></label>
+          <label class="lcore-scope-option"><input type="radio" name="lcoreScope" value="listed" id="lcoreScopeListed" disabled><span>Download Current Listed Data</span></label>
+          <label class="lcore-scope-option"><input type="radio" name="lcoreScope" value="filtered" id="lcoreScopeFiltered" disabled><span>Download Filtered Data</span></label>
+          <label class="lcore-scope-option"><input type="radio" name="lcoreScope" value="all" id="lcoreScopeAll" checked disabled><span>Download All Data Extracted</span></label>
+        </fieldset>
+        <label class="lcore-format-label" for="lcoreFormat">Select File Format</label>
+        <select id="lcoreFormat" aria-label="LCORE file format">
+          <option value="txt">.txt — Tab-delimited</option>
+          <option value="csv">.csv — Comma-delimited</option>
+        </select>
+        <button id="lcoreDownload" class="lcore-download-action" type="button" disabled>Download LCORE File</button>
+        <p class="lcore-scope-note" id="lcoreScopeNote" aria-live="polite">Select a scope with extracted results.</p>
+      </div>
+    </details>
   </div>
 </div>
+<div class="sectiontitle results-heading"><h2>Extraction Results</h2></div>
 
 <div id="overview" class="empty"><div class="emptyIcon">▤</div>Upload a fund report and click <b>Extract ratios</b>.<br><small>MER, TER and portfolio turnover are detected automatically.</small></div>
 <div id="result"></div><div id="details"></div>
@@ -95,27 +127,27 @@
   </div>
   <div id="history" class="recent-list" aria-live="polite"><p class="muted">No recent documents. Extract or restore a saved fund.</p></div>
   <div class="recent-footer">
-    <span>Export All Listed uses these documents only. Your saved History stays separate.</span>
-    <button id="viewAllHistory" type="button" class="ghost">View All Saved History →</button>
+    <span>Download Current Listed Data uses these documents only. Your saved History stays separate.</span>
+    <button id="viewAllHistory" type="button" class="ghost">View All Saved History</button>
   </div>
 </section>
 
-</section><section class="pane right"><div class="sectiontitle"><h2>PDF viewer</h2><span class="muted">Source document</span></div><div id="pdfEvidence" class="pdf-evidence hidden" aria-label="PDF.js document evidence viewer">
+</section><section class="pane right"><div class="pdf-viewer-card"><div class="sectiontitle"><h2>PDF viewer</h2><span class="muted">Source document</span></div><div id="pdfEvidence" class="pdf-evidence hidden" aria-label="PDF.js document evidence viewer">
  <div class="evidence-toolbar"><button id="evidencePrev" class="ghost" type="button" aria-label="Previous PDF page">‹</button><span id="evidencePage">1 / 1</span><button id="evidenceNext" class="ghost" type="button" aria-label="Next PDF page">›</button><input id="evidencePageInput" type="number" min="1" placeholder="Page" aria-label="Go to PDF page"><span class="evidence-toolbar-spacer"></span><button id="evidenceZoomOut" class="ghost" type="button" aria-label="Zoom out">−</button><span id="evidenceZoom">115%</span><button id="evidenceZoomIn" class="ghost" type="button" aria-label="Zoom in">+</button></div>
  <div id="evidenceStatus" class="evidence-status" role="status" aria-live="polite"></div>
  <div id="evidenceScroll" class="evidence-scroll"><div id="evidencePages" class="evidence-pages"></div></div>
- </div><iframe id="viewer" class="hidden" title="Original PDF fallback preview"></iframe><div id="pdfUnavailable" class="pdf-unavailable hidden" role="status">No PDF selected.</div></section></main>
+ </div><iframe id="viewer" class="hidden" title="Original PDF fallback preview"></iframe><div id="pdfUnavailable" class="pdf-unavailable hidden" role="status">No PDF selected.</div></div></section></main>
 <dialog id="dataFilterDialog" class="data-filter-dialog" aria-labelledby="dataFilterTitle" aria-describedby="dataFilterDescription">
   <div class="filter-dialog-head">
     <div>
-      <h2 id="dataFilterTitle">Filter using Data Needed Only</h2>
-      <p id="dataFilterDescription">Paste your required fund names below, one entry per line. Numeric Lipper IDs are ignored for matching but retained in Export Filtered; matching is based on the fund name and optional Class / Series.</p>
+      <h2 id="dataFilterTitle">Filter using Text</h2>
+      <p id="dataFilterDescription">Paste your required fund names below, one entry per line. Numeric Lipper IDs are ignored for matching but retained in Download Filtered Data; matching is based on the fund name and optional Class / Series.</p>
     </div>
     <button id="dataFilterClose" class="filter-dialog-close" type="button" aria-label="Close filter">×</button>
   </div>
   <label class="filter-input-label" for="dataFilterInput">Required fund names</label>
   <textarea id="dataFilterInput" rows="10" spellcheck="false" placeholder="67987654    NBI Global Equity Fund F&#10;NBI Canadian Equity Private Portfolio&#10;Meritage Canadian Equity Portfolio"></textarea>
-  <p class="filter-dialog-hint">You may paste names with or without a Lipper ID. The ID is retained for CSV export but never used for matching. A fund-only entry includes all its extracted classes.</p>
+  <p class="filter-dialog-hint">You may paste names with or without a Lipper ID. The ID is retained for filtered CSV export but never used for matching. A fund-only entry includes all its extracted classes.</p>
   <div class="filter-dialog-actions">
     <button id="dataFilterClearInput" class="ghost" type="button">Clear List</button>
     <span class="filter-dialog-spacer"></span>
@@ -123,12 +155,33 @@
     <button id="dataFilterApply" class="filter-blue-button" type="button">Filter Result</button>
   </div>
 </dialog>
+<dialog id="lcoreValidationDialog" class="data-filter-dialog lcore-validation-dialog" aria-labelledby="lcoreValidationTitle" aria-describedby="lcoreValidationDescription">
+  <div class="filter-dialog-head">
+    <div>
+      <h2 id="lcoreValidationTitle">LCORE Export Validation</h2>
+      <p id="lcoreValidationDescription">Review ambiguous or conflicting Lipper ID mappings. Changes apply to this download only, not saved results.</p>
+    </div>
+    <button id="lcoreValidationClose" class="filter-dialog-close" type="button" aria-label="Close LCORE validation">×</button>
+  </div>
+  <p id="lcoreValidationSummary" class="lcore-validation-summary" role="status"></p>
+  <div id="lcoreValidationIssues" class="lcore-validation-issues" aria-label="Lipper ID mapping review"></div>
+  <div class="lcore-validation-preview">
+    <div class="lcore-preview-heading"><strong>LCORE output preview</strong><span id="lcorePreviewCount"></span></div>
+    <div id="lcorePreviewTable" class="scroller"></div>
+  </div>
+  <div class="filter-dialog-actions">
+    <span id="lcoreValidationStatus" class="lcore-validation-status" role="status" aria-live="polite"></span>
+    <span class="filter-dialog-spacer"></span>
+    <button id="lcoreValidationCancel" class="ghost" type="button">Cancel</button>
+    <button id="lcoreValidationConfirm" class="filter-blue-button" type="button" disabled>Confirm &amp; Download</button>
+  </div>
+</dialog>
 <input id="excelFilterFile" type="file" accept=".xlsx,.xlsm,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel,text/csv" hidden aria-label="Choose Excel or CSV fund list">
 <dialog id="excelFilterDialog" class="data-filter-dialog excel-import-dialog" aria-labelledby="excelFilterTitle" aria-describedby="excelFilterDescription">
   <div class="filter-dialog-head">
     <div>
       <h2 id="excelFilterTitle">Excel Import Summary</h2>
-      <p id="excelFilterDescription">Review the detected Asset ID and Fund Name columns before applying the existing Data Needed Only filter.</p>
+      <p id="excelFilterDescription">Review the detected Asset ID and Fund Name columns before applying the fund/series text filter.</p>
       <p id="excelFilterFileName" class="excel-file-name">No file selected</p>
     </div>
     <button id="excelFilterClose" class="filter-dialog-close" type="button" aria-label="Close Excel import summary">×</button>
@@ -171,11 +224,12 @@
 </section>
 <section id="settingsPage" class="app-page content-page hidden" aria-labelledby="settingsPageTitle">
  <div class="page-heading"><div><h2 id="settingsPageTitle">Settings</h2><p>Functional browser preferences and safe local history management.</p></div><span class="version-tag">Browser v7</span></div>
- <div class="settings-tabs" role="tablist" aria-label="Settings sections"><button class="setting-tab is-active" data-setting="general" type="button">General</button><button class="setting-tab" data-setting="extraction" type="button">Extraction</button><button class="setting-tab" data-setting="storage" type="button">Storage</button><button class="setting-tab" data-setting="about" type="button">About</button></div>
- <div class="settings-main" id="settingsGeneral"><h3>Application</h3><div class="preference-row"><label for="prefTheme">Theme</label><select id="prefTheme"><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select></div><div class="preference-row"><label for="prefLanding">Default landing page</label><select id="prefLanding"><option value="extract">Extract</option><option value="history">History</option><option value="reports">Reports</option><option value="settings">Settings</option></select></div><p class="settings-helper">Preferences are saved locally in this browser.</p></div>
- <div class="settings-main hidden" id="settingsExtraction"><h3>Extraction</h3><div class="preference-row"><label for="prefOCR">OCR for pages with little or no native text</label><input id="prefOCR" type="checkbox" checked></div><p class="settings-helper">The existing PDF.js and Tesseract fallback is used only on pages whose extracted native text is shorter than 40 characters. Turning OCR off never changes the FMC parsing engine.</p><div class="preference-row"><span>Maximum PDFs per batch</span><b>5 (fixed)</b></div><p class="settings-helper">Batch processing is always sequential and individual saved results are never automatically marked verified.</p></div>
- <div class="settings-main hidden" id="settingsStorage"><h3>Local history and storage</h3><p id="storageOverview" class="settings-helper">Loading storage information…</p><div class="settings-actions"><button id="backupHistory" class="ghost" type="button">↓ Export history backup (JSON)</button><label class="import-label ghost">↑ Import history backup (JSON)<input id="importHistory" type="file" accept=".json,application/json" hidden></label><button id="openLegacySettings" class="ghost" type="button">Manage stored PDFs / reset</button></div><p class="settings-helper">The JSON backup stores results, edits, evidence and verification only—not PDF copies. Import skips existing records instead of overwriting them. Browser history depends on origin and browser profile; use this backup before moving folders or browsers.</p></div>
- <div class="settings-main hidden" id="settingsAbout"><h3>MRFP Extractor Canada Browser v7</h3><p>Runs locally in the browser with PDF.js and optional OCR. Existing v3.1 fund parsers, IndexedDB database name, verification workflow and workbook format remain in use.</p><p class="settings-helper">Processing completion and user verification are different states. Completeness statistics do not establish independently confirmed accuracy.</p></div>
+ <div class="settings-main settings-single">
+ <div class="settings-section" id="settingsGeneral"><h3>Preferences</h3><div class="preference-row"><label for="prefTheme">Theme</label><select id="prefTheme"><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select></div><div class="preference-row"><label for="prefLanding">Default landing page</label><select id="prefLanding"><option value="extract">Extract</option><option value="history">History</option><option value="reports">Reports</option><option value="settings">Settings</option></select></div><p class="settings-helper">Preferences are saved locally in this browser.</p></div>
+ <div class="settings-section" id="settingsExtraction"><h3>Extraction</h3><div class="preference-row"><label for="prefOCR">OCR for pages with little or no native text</label><input id="prefOCR" type="checkbox" checked></div><p class="settings-helper">The existing PDF.js and Tesseract fallback is used only on pages whose extracted native text is shorter than 40 characters. Turning OCR off never changes the FMC parsing engine.</p><div class="preference-row"><span>Maximum PDFs per batch</span><b>5 (fixed)</b></div><p class="settings-helper">Batch processing is always sequential and individual saved results are never automatically marked verified.</p></div>
+ <div class="settings-section" id="settingsStorage"><h3>Storage and backups</h3><p id="storageOverview" class="settings-helper">Loading storage information…</p><div class="settings-actions"><button id="backupHistory" class="ghost" type="button">↓ Export history backup (JSON)</button><label class="import-label ghost">↑ Import history backup (JSON)<input id="importHistory" type="file" accept=".json,application/json" hidden></label><button id="settingsClearPdfs" type="button" class="ghost">Clear Stored PDFs</button><button id="settingsResetAll" type="button" class="danger-button">Reset All Saved Data</button></div><p class="settings-helper">The JSON backup stores results, edits, evidence and verification only—not PDF copies. Import skips existing records instead of overwriting them. Browser history depends on origin and browser profile; use this backup before moving folders or browsers.</p><p class="settings-helper">Clear Stored PDFs retains extracted results, history, edits and verification. Reset All Saved Data deletes all saved application data and cannot be undone. Your original PDF files on your computer are never deleted.</p></div>
+ <div class="settings-section" id="settingsAbout"><h3>About</h3><p>MRFP Extractor Canada Browser v7 runs locally in the browser with PDF.js and optional OCR. Existing v3.1 fund parsers, IndexedDB database name, verification workflow and workbook format remain in use.</p><p class="settings-helper">Processing completion and user verification are different states. Completeness statistics do not establish independently confirmed accuracy.</p></div>
+ </div>
 </section>
 
 
@@ -342,12 +396,6 @@
 </dialog>
 
 
-<dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
- <div class="dialog-head"><div><h2 id="settingsTitle">Settings</h2><p class="muted">Manage data saved in this browser only.</p></div><button type="button" class="dialog-close" id="settingsClose" aria-label="Close settings">×</button></div>
- <div class="settings-option"><div><h3>Clear Stored PDFs</h3><p>Deletes saved PDF copies, but retains extracted results, history, edits, and verification. PDF preview and re-scan will require re-uploading the originals.</p></div><button id="settingsClearPdfs" type="button" class="ghost">Clear Stored PDFs</button></div>
- <div class="settings-option danger-option"><div><h3>Reset All Saved Data</h3><p>Deletes saved PDFs, extraction results, history, manual corrections, and verification records. Fresh start. Cannot be undone.</p></div><button id="settingsResetAll" type="button" class="danger-button">Reset All Saved Data</button></div>
- <p class="settings-footnote">Your original PDF files on your computer are never deleted.</p>
-</dialog>
 <dialog id="confirmDialog" class="settings-dialog confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
  <div class="dialog-head"><h2 id="confirmTitle">Confirm action</h2><button type="button" class="dialog-close" id="confirmClose" aria-label="Cancel">×</button></div>
  <p id="confirmMessage"></p>
@@ -360,4 +408,5 @@
 <script defer src="js/evidence-locator.js"></script>
 <script defer src="js/evidence-viewer.js"></script>
 <script defer src="js/filter-excel.js"></script>
+<script defer src="js/lcore-export.js"></script>
 <script defer src="js/app.js"></script></body></html>
